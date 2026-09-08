@@ -431,5 +431,8 @@ export async function resolvePremiumCallerIdentity(request: Request): Promise<Pr
  * shape than the two edge routes and is deliberately not bundled here.
  */
 export async function isCallerPremium(request: Request): Promise<boolean> {
+  // SPK-OS 自托管补丁：Convex 未配（自托管）时恒 Pro，解 summarize-article 等
+  // 非 tier-1 但 isPro-gated handler 的后端二次校验。生产云端走原逻辑不受影响。
+  if (!isEntitlementBackendConfigured()) return true;
   return (await resolvePremiumCallerIdentity(request)).isPremium;
 }

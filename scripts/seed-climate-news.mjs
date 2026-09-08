@@ -6,6 +6,10 @@ import { decodeHtmlEntities } from './_html-entities.mjs';
 // real code (no replicas, no drift). See helpers module header for rationale.
 import { climateNewsContentMeta, CLIMATE_NEWS_MAX_CONTENT_AGE_MIN } from './_climate-news-helpers.mjs';
 
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { proxyFetch, parseProxyConfig } = require('./_proxy-utils.cjs');
+
 loadEnvFile(import.meta.url);
 
 const CANONICAL_KEY = 'climate:news-intelligence:v1';
@@ -140,28 +144,53 @@ async function fetchReliefWebApi(feed) {
   return [];
 }
 
-async function fetchFeed(feed) {
+// Fetch feed text: direct first, then PROXY_URL fallback (privoxy→SOCKS5 US exit)
+// with manual redirect following (proxyFetch does not auto-follow 301/308).
+async function fetchFeedText(feed) {
+  const hdrs = {
+    Accept: 'application/rss+xml, application/xml, text/xml, */*',
+    'User-Agent': CHROME_UA,
+  };
+  let directStatus = null;
   try {
-    if (feed.isApi) return await fetchReliefWebApi(feed);
-    const resp = await fetch(feed.url, {
-      headers: {
-        Accept: 'application/rss+xml, application/xml, text/xml, */*',
-        'User-Agent': CHROME_UA,
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!resp.ok) {
-      console.warn(`[ClimateNews] ${feed.sourceName} HTTP ${resp.status}`);
-      return [];
-    }
-    const xml = await resp.text();
-    const items = parseRssItems(xml, feed.sourceName);
-    console.log(`[ClimateNews] ${feed.sourceName}: ${items.length} items`);
-    return items;
+    const resp = await fetch(feed.url, { headers: hdrs, signal: AbortSignal.timeout(15_000), redirect: 'follow' });
+    if (resp.ok) return { xml: await resp.text(), via: 'direct' };
+    directStatus = resp.status;
   } catch (e) {
-    console.warn(`[ClimateNews] ${feed.sourceName} fetch error:`, e?.message || e);
-    return [];
+    directStatus = e?.message || 'direct-err';
   }
+
+  const rawProxy = process.env.PROXY_URL;
+  const cfg = rawProxy ? parseProxyConfig(rawProxy) : null;
+  if (!cfg) return { error: `direct=${directStatus} (no proxy)` };
+
+  let url = feed.url;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await proxyFetch(url, cfg, { headers: hdrs, timeoutMs: 15_000 });
+      if (r.ok) return { xml: r.buffer.toString('utf8'), via: 'proxy' };
+      if ([301, 302, 303, 307, 308].includes(r.status) && r.location) {
+        url = new URL(r.location, url).toString();
+        continue;
+      }
+      return { error: `direct=${directStatus} proxy=${r.status}` };
+    } catch (e) {
+      return { error: `direct=${directStatus} proxy-err=${e?.message || e}` };
+    }
+  }
+  return { error: `direct=${directStatus} proxy=redirect-loop` };
+}
+
+async function fetchFeed(feed) {
+  if (feed.isApi) return await fetchReliefWebApi(feed);
+  const got = await fetchFeedText(feed);
+  if (got.xml) {
+    const items = parseRssItems(got.xml, feed.sourceName);
+    console.log(`[ClimateNews] ${feed.sourceName}: ${items.length} items${got.via === 'proxy' ? ' (via proxy)' : ''}`);
+    return items;
+  }
+  console.warn(`[ClimateNews] ${feed.sourceName} failed: ${got.error}`);
+  return [];
 }
 
 async function fetchClimateNews() {

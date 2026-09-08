@@ -1,0 +1,33 @@
+{
+  "repo_path": "/work/SPK-OS/soft/knowledge/worldmonitor/api",
+  "repo_hash": "4afe969dabae5a15749109e094abe88a246a42da",
+  "created_at": 1784969990.1026294,
+  "updated_at": 1784969996.7661436,
+  "tasks": {
+    "dep_analysis": {
+      "task_id": "dep_analysis",
+      "stage": "",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": null,
+      "done_at": 1784969996.6617546,
+      "retries": 0
+    },
+    "module_clustering": {
+      "task_id": "module_clustering",
+      "stage": "",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": null,
+      "done_at": 1784969996.7661421,
+      "retries": 0
+    }
+  },
+  "dep_graph_path": null,
+  "module_tree_path": null,
+  "analysis_artifacts_path": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/api_73032/analysis_artifacts.json",
+  "components_meta_path": null,
+  "stage": "DEPENDENCY_GRAPH"
+}

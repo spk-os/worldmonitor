@@ -1,0 +1,373 @@
+{
+  "repo_path": "/work/SPK-OS/soft/knowledge/worldmonitor",
+  "repo_hash": "4afe969dabae5a15749109e094abe88a246a42da",
+  "created_at": 1785049414.2392807,
+  "updated_at": 1785987619.3409255,
+  "tasks": {
+    "dep_analysis": {
+      "task_id": "dep_analysis",
+      "stage": "",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": null,
+      "done_at": 1785049455.0610108,
+      "retries": 0
+    },
+    "module_clustering": {
+      "task_id": "module_clustering",
+      "stage": "",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": null,
+      "done_at": 1785055360.323022,
+      "retries": 0
+    },
+    "api_core": {
+      "task_id": "api_core",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785055360.3256674,
+      "done_at": 1785056066.7935112,
+      "retries": 0
+    },
+    "consumer_prices_core": {
+      "task_id": "consumer_prices_core",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785055360.3647778,
+      "done_at": 1785055998.7727146,
+      "retries": 0
+    },
+    "server_aviation": {
+      "task_id": "server_aviation",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785055998.7731977,
+      "done_at": 1785056083.6736333,
+      "retries": 0
+    },
+    "server_economic": {
+      "task_id": "server_economic",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056066.794019,
+      "done_at": 1785056156.3499653,
+      "retries": 0
+    },
+    "server_intelligence": {
+      "task_id": "server_intelligence",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056083.6742034,
+      "done_at": 1785056846.85816,
+      "retries": 0
+    },
+    "server_market": {
+      "task_id": "server_market",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056156.350461,
+      "done_at": 1785056600.3447628,
+      "retries": 0
+    },
+    "server_military": {
+      "task_id": "server_military",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785083662.8677528,
+      "done_at": 1785083662.8691645,
+      "retries": 2
+    },
+    "server_natural": {
+      "task_id": "server_natural",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056628.6715958,
+      "done_at": 1785056672.0653353,
+      "retries": 0
+    },
+    "server_prediction": {
+      "task_id": "server_prediction",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056672.0658665,
+      "done_at": 1785056731.8554566,
+      "retries": 0
+    },
+    "server_resilience": {
+      "task_id": "server_resilience",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785083662.8697824,
+      "done_at": 1785083662.8709316,
+      "retries": 2
+    },
+    "server_sanctions": {
+      "task_id": "server_sanctions",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056846.8588126,
+      "done_at": 1785056883.2513404,
+      "retries": 0
+    },
+    "server_shipping": {
+      "task_id": "server_shipping",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056883.2519069,
+      "done_at": 1785056939.7943778,
+      "retries": 0
+    },
+    "server_supply_chain": {
+      "task_id": "server_supply_chain",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785056939.7948463,
+      "done_at": 1785058474.9797106,
+      "retries": 0
+    },
+    "server_wildfire": {
+      "task_id": "server_wildfire",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785057376.8180418,
+      "done_at": 1785057446.7396615,
+      "retries": 0
+    },
+    "server_leads": {
+      "task_id": "server_leads",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785057446.7401783,
+      "done_at": 1785057574.3744164,
+      "retries": 0
+    },
+    "server_shared": {
+      "task_id": "server_shared",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785065675.5365503,
+      "done_at": 1785065675.537317,
+      "retries": 1
+    },
+    "generated_clients": {
+      "task_id": "generated_clients",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785057589.2718904,
+      "done_at": 1785061347.0141695,
+      "retries": 0
+    },
+    "ui_components/market_overview": {
+      "task_id": "ui_components/market_overview",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785065675.537818,
+      "done_at": 1785065675.5385036,
+      "retries": 1
+    },
+    "ui_components/economic_finance": {
+      "task_id": "ui_components/economic_finance",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785059247.3205595,
+      "done_at": 1785059970.0747235,
+      "retries": 0
+    },
+    "ui_components/energy_resources": {
+      "task_id": "ui_components/energy_resources",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785059970.075458,
+      "done_at": 1785061655.553621,
+      "retries": 0
+    },
+    "ui_components/geopolitics_security": {
+      "task_id": "ui_components/geopolitics_security",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785061347.0159187,
+      "done_at": 1785061740.9943843,
+      "retries": 0
+    },
+    "ui_components/news_and_briefings": {
+      "task_id": "ui_components/news_and_briefings",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785061655.5543218,
+      "done_at": 1785062663.9913392,
+      "retries": 0
+    },
+    "ui_components/analytics_ai": {
+      "task_id": "ui_components/analytics_ai",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785061740.995271,
+      "done_at": 1785062295.7750657,
+      "retries": 0
+    },
+    "ui_components/social_and_giving": {
+      "task_id": "ui_components/social_and_giving",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785062295.775698,
+      "done_at": 1785062848.3771207,
+      "retries": 0
+    },
+    "ui_components": {
+      "task_id": "ui_components",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785063270.118326,
+      "done_at": 1785063605.742648,
+      "retries": 0
+    },
+    "services": {
+      "task_id": "services",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785065675.538942,
+      "done_at": 1785065675.5401275,
+      "retries": 1
+    },
+    "config": {
+      "task_id": "config",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785065675.5405622,
+      "done_at": 1785065675.5412078,
+      "retries": 1
+    },
+    "types": {
+      "task_id": "types",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785065675.5421026,
+      "done_at": 1785065675.542985,
+      "retries": 1
+    },
+    "shared": {
+      "task_id": "shared",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785083662.8713677,
+      "done_at": 1785084129.0815878,
+      "retries": 2
+    },
+    "app": {
+      "task_id": "app",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785986763.1687298,
+      "done_at": 1785986763.1702528,
+      "retries": 3
+    },
+    "e2e": {
+      "task_id": "e2e",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785986763.1707678,
+      "done_at": 1785987084.1553001,
+      "retries": 3
+    },
+    "workers": {
+      "task_id": "workers",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785986763.2071397,
+      "done_at": 1785987014.0502682,
+      "retries": 3
+    },
+    "shims": {
+      "task_id": "shims",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785987014.050987,
+      "done_at": 1785987170.328153,
+      "retries": 3
+    },
+    "utils": {
+      "task_id": "utils",
+      "stage": "LEAF_DOC",
+      "status": "DONE",
+      "result_key": null,
+      "error": null,
+      "started_at": 1785987084.1559546,
+      "done_at": 1785987619.3409238,
+      "retries": 3
+    }
+  },
+  "dep_graph_path": null,
+  "module_tree_path": null,
+  "analysis_artifacts_path": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/analysis_artifacts.json",
+  "components_meta_path": null,
+  "stage": "DEPENDENCY_GRAPH"
+}

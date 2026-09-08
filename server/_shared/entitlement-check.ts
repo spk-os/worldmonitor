@@ -879,6 +879,13 @@ export async function checkEntitlementDetailed(
   corsHeaders: Record<string, string>,
   options: EntitlementCheckOptions = {},
 ): Promise<EntitlementCheckResult> {
+  // SPK-OS 自托管补丁：Convex 未配（自托管无 CONVEX_SITE_URL/CONVEX_SERVER_SHARED_SECRET）
+  // 时 fail-open 放行所有 tier-gated RPC。自托管无 Clerk userId 也无 Convex entitlement，
+  // 原无 userId 直接 403 + Convex null 403 会卡死全部 tier-1 RPC。
+  // 生产云端 CONVEX_SITE_URL 配了走原逻辑不受影响。
+  if (!isEntitlementBackendConfigured()) {
+    return { response: null, entitlements: null };
+  }
   const requiredTier = getRequiredTier(pathname);
   if (requiredTier === null) {
     // Unrestricted endpoint -- no check needed

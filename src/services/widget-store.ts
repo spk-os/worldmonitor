@@ -2,7 +2,7 @@ import { loadFromStorage, saveToStorage } from '@/utils';
 import { safeStorageGet } from '@/utils/safe-storage';
 import { clearPanelColSpanEntry, clearPanelSpanEntry } from '@/utils/panel-storage';
 import { getAuthState } from '@/services/auth-state';
-import { isEntitled, getEntitlementState } from '@/services/entitlements';
+import { getEntitlementState } from '@/services/entitlements';
 import {
   clearLegacyKeyStorage,
   migrateLegacyKeysToHttpOnlySession,
@@ -235,12 +235,17 @@ export function isProWidgetEnabled(): boolean {
 }
 
 export function isProUser(): boolean {
-  return (
-    isWidgetFeatureEnabled() ||
-    isProWidgetEnabled() ||
-    getAuthState().user?.role === 'pro' ||
-    isEntitled()
-  );
+  // SPK-OS 自托管补丁：自托管无 Clerk/Convex，下方四判据恒 false → 前端 Pro 门控
+  // (FREE_MAX_SOURCES=80 / FREE_MAX_PANELS=40 / search modal / panel gating) 永远卡 Free。
+  // 强制返 true 解除全部前端门控。云端 AI 决策层端点仍 fail-closed 401（自托管调不到，无副作用）。
+  return true;
+  // 原判据（自托管环境全 false）：
+  // return (
+  //   isWidgetFeatureEnabled() ||
+  //   isProWidgetEnabled() ||
+  //   getAuthState().user?.role === 'pro' ||
+  //   isEntitled()
+  // );
 }
 
 /**

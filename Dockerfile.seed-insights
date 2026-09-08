@@ -1,0 +1,22 @@
+# =============================================================================
+# seed-insights cron — generates news:insights:v1 (AI 综合简报 envelope)
+# 自托管补充：worldmonitor 上游只在 Railway 跑此 cron，自托管缺。
+# 链路：读 news:digest:v1:full:<lang> accumulator → callLLM(OLLAMA_API_URL,
+# OpenAI 兼容 /v1/chat/completions) 合成 → SETEX news:insights:v1 envelope。
+# scripts/ 自包含（import 全 ./ 相对），不依赖 server/_shared 编译产物。
+# =============================================================================
+FROM node:24-alpine
+
+WORKDIR /app
+
+# ESM 声明（避免 .js 被当 CJS 报 'export' 语法错）
+RUN printf '{"type":"module","private":true}\n' > /app/package.json
+
+# scripts/ 运行时依赖（@anthropic-ai/sdk, undici, fast-xml-parser 等）
+COPY scripts/package.json scripts/package-lock.json ./scripts/
+RUN npm ci --prefix scripts --omit=dev
+
+# seed-insights + 其 import 的 scripts/ 内文件（_*.mjs / shared/ / lib/）
+COPY scripts/ ./scripts/
+
+CMD ["node", "scripts/seed-insights.mjs"]

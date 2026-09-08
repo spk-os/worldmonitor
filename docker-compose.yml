@@ -64,7 +64,7 @@ services:
         condition: service_started
       ais-relay:
         condition: service_started
-    restart: unless-stopped
+    restart: "no"
 
   ais-relay:
     build:
@@ -90,7 +90,7 @@ services:
     depends_on:
       redis-rest:
         condition: service_started
-    restart: unless-stopped
+    restart: "no"
 
   redis:
     image: docker.io/redis:7-alpine
@@ -105,7 +105,7 @@ services:
       --maxmemory-policy allkeys-lru
     volumes:
       - redis-data:/data
-    restart: unless-stopped
+    restart: "no"
 
   redis-rest:
     build:
@@ -131,7 +131,7 @@ services:
       SRH_CONNECTION_STRING: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required — generate with: openssl rand -hex 32}@redis:6379"
     depends_on:
       - redis
-    restart: unless-stopped
+    restart: "no"
 
 # Docker secrets — uncomment and point to your secret files.
 # Example: echo "gsk_abc123" > secrets/groq_api_key.txt

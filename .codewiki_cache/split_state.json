@@ -1,0 +1,217 @@
+{
+  "root": "/work/SPK-OS/soft/knowledge/worldmonitor",
+  "global_depth": 1,
+  "overrides": {},
+  "generated_at": 1784996449.3237493,
+  "splits": {
+    "api": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/api_73032",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/api_73032/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/api_73032/module_tree.json",
+      "module_count": 6,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784971474.696346
+    },
+    "blog-site": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/blog-site_53313",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/blog-site_53313/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/blog-site_53313/module_tree.json",
+      "module_count": 4,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784972022.243115
+    },
+    "cli": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/cli_99011",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/cli_99011/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/cli_99011/module_tree.json",
+      "module_count": 0,
+      "error": "    repo_path, languages = validate_repository(repo_path)\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/utils/repo_validator.py\", line 63, in validate_repository\n    raise RepositoryError(\ncodewiki.cli.utils.errors.RepositoryError: No supported code files found in /work/SPK-OS/soft/knowledge/worldmonitor/cli\n\nCodeWiki supports: Python, Java, JavaScript, TypeScript, C, C++, C#, PHP\n\nPlease navigate to a code repository or specify a custom directory:\n  cd /path/to/your/project\n  codewiki generate\n",
+      "attempts": 1,
+      "last_run": 1784972023.8426652
+    },
+    "consumer-prices-core": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/consumer-prices-core_17221",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/consumer-prices-core_17221/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/consumer-prices-core_17221/module_tree.json",
+      "module_count": 10,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784973843.8283305
+    },
+    "convex": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/convex_95656",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/convex_95656/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/convex_95656/module_tree.json",
+      "module_count": 7,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784978989.7782423
+    },
+    "data": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/data_96294",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/data_96294/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/data_96294/module_tree.json",
+      "module_count": 0,
+      "error": "    repo_path, languages = validate_repository(repo_path)\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/utils/repo_validator.py\", line 63, in validate_repository\n    raise RepositoryError(\ncodewiki.cli.utils.errors.RepositoryError: No supported code files found in /work/SPK-OS/soft/knowledge/worldmonitor/data\n\nCodeWiki supports: Python, Java, JavaScript, TypeScript, C, C++, C#, PHP\n\nPlease navigate to a code repository or specify a custom directory:\n  cd /path/to/your/project\n  codewiki generate\n",
+      "attempts": 1,
+      "last_run": 1784978991.6593833
+    },
+    "deploy": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/deploy_21391",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/deploy_21391/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/deploy_21391/module_tree.json",
+      "module_count": 0,
+      "error": "    repo_path, languages = validate_repository(repo_path)\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/utils/repo_validator.py\", line 63, in validate_repository\n    raise RepositoryError(\ncodewiki.cli.utils.errors.RepositoryError: No supported code files found in /work/SPK-OS/soft/knowledge/worldmonitor/deploy\n\nCodeWiki supports: Python, Java, JavaScript, TypeScript, C, C++, C#, PHP\n\nPlease navigate to a code repository or specify a custom directory:\n  cd /path/to/your/project\n  codewiki generate\n",
+      "attempts": 1,
+      "last_run": 1784978993.035003
+    },
+    "docker": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/docker_70066",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/docker_70066/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/docker_70066/module_tree.json",
+      "module_count": 0,
+      "error": "    repo_path, languages = validate_repository(repo_path)\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/utils/repo_validator.py\", line 63, in validate_repository\n    raise RepositoryError(\ncodewiki.cli.utils.errors.RepositoryError: No supported code files found in /work/SPK-OS/soft/knowledge/worldmonitor/docker\n\nCodeWiki supports: Python, Java, JavaScript, TypeScript, C, C++, C#, PHP\n\nPlease navigate to a code repository or specify a custom directory:\n  cd /path/to/your/project\n  codewiki generate\n",
+      "attempts": 1,
+      "last_run": 1784978994.3874164
+    },
+    "e2e": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/e2e_29501",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/e2e_29501/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/e2e_29501/module_tree.json",
+      "module_count": 5,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784979854.356812
+    },
+    "pro-test": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/pro-test_41522",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/pro-test_41522/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/pro-test_41522/module_tree.json",
+      "module_count": 3,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784980640.1996577
+    },
+    "proto": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/proto_19473",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/proto_19473/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/proto_19473/module_tree.json",
+      "module_count": 0,
+      "error": "    repo_path, languages = validate_repository(repo_path)\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/utils/repo_validator.py\", line 63, in validate_repository\n    raise RepositoryError(\ncodewiki.cli.utils.errors.RepositoryError: No supported code files found in /work/SPK-OS/soft/knowledge/worldmonitor/proto\n\nCodeWiki supports: Python, Java, JavaScript, TypeScript, C, C++, C#, PHP\n\nPlease navigate to a code repository or specify a custom directory:\n  cd /path/to/your/project\n  codewiki generate\n",
+      "attempts": 1,
+      "last_run": 1784980641.6869683
+    },
+    "public": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/public_35739",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/public_35739/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/public_35739/module_tree.json",
+      "module_count": 0,
+      "error": "[19:57:23] DEBUG    javascript.py:analyze_javascript_file_treesitter:784 Tree-sitter JS analysis for /work/SPK-OS/soft/knowledge/worldmonitor/public/pro/assets/ar-C0O9rQej.js\n[19:57:23] DEBUG    javascript.py:analyze:63 Parsed AST with root node type: program\n[19:57:23] DEBUG    javascript.py:analyze:68 Analysis complete: 0 nodes, 0 relationships\n[19:57:23] DEBUG    javascript.py:analyze_javascript_file_treesitter:787 Found 0 top-level nodes, 0 calls\n[19:57:23] INFO     call_graph_analyzer.py:analyze_code_files:97   [2/30] pro/assets/bg-CKd7v7MH.js (0.0s elapsed, ~0.1s remaining)\n[19:57:23] DEBUG    javascript.py:analyze_javascript_file_treesitter:784 Tree-sitter JS analysis for /work/SPK-OS/soft/knowledge/worldmonitor/public/pro/assets/bg-CKd7v7MH.js\n[19:57:23] DEBUG    javascript.py:analyze:63 Parsed AST with root node type: program\n[19:57:23] DEBUG    javascript.py:analyze:68 Analysis complete: 0 nodes, 0 relationships\n[19:57:23] DEBUG    javascript.py:analyze_javascript_file_treesitter:787 Found 0 top-level nodes, 0 calls\n[19:57:23] INFO     call_graph_analyzer.py:analyze_code_files:97   [3/30] pro/assets/clerk-BFsXHhEQ.js (0.0s elapsed, ~0.1s remaining)\n[19:57:23] DEBUG    javascript.py:analyze_javascript_file_treesitter:784 Tree-sitter JS analysis for /work/SPK-OS/soft/knowledge/worldmonitor/public/pro/assets/clerk-BFsXHhEQ.js\n[19:57:23] DEBUG    javascript.py:analyze:63 Parsed AST with root node type: program",
+      "attempts": 1,
+      "last_run": 1784990831.4282503
+    },
+    "scripts": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/scripts_12659",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/scripts_12659/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/scripts_12659/module_tree.json",
+      "module_count": 5,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784991865.4409335
+    },
+    "sdk": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/sdk_89803",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/sdk_89803/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/sdk_89803/module_tree.json",
+      "module_count": 0,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784992268.5994327
+    },
+    "server": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/server_96132",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/server_96132/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/server_96132/module_tree.json",
+      "module_count": 5,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784993812.9478703
+    },
+    "shared": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/shared_49189",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/shared_49189/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/shared_49189/module_tree.json",
+      "module_count": 8,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784995133.6820061
+    },
+    "src": {
+      "status": "done",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/src_78803",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/src_78803/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/src_78803/module_tree.json",
+      "module_count": 3,
+      "error": "",
+      "attempts": 1,
+      "last_run": 1784996445.7869673
+    },
+    "src-tauri": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/src-tauri_65753",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/src-tauri_65753/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/src-tauri_65753/module_tree.json",
+      "module_count": 0,
+      "error": "    repo_path, languages = validate_repository(repo_path)\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/utils/repo_validator.py\", line 63, in validate_repository\n    raise RepositoryError(\ncodewiki.cli.utils.errors.RepositoryError: No supported code files found in /work/SPK-OS/soft/knowledge/worldmonitor/src-tauri\n\nCodeWiki supports: Python, Java, JavaScript, TypeScript, C, C++, C#, PHP\n\nPlease navigate to a code repository or specify a custom directory:\n  cd /path/to/your/project\n  codewiki generate\n",
+      "attempts": 1,
+      "last_run": 1784996447.8102324
+    },
+    "tests": {
+      "status": "failed",
+      "depth": 1,
+      "output_dir": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/tests_55630",
+      "overview": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/tests_55630/overview.md",
+      "module_tree": "/work/SPK-OS/soft/knowledge/worldmonitor/docs_zh/splits/tests_55630/module_tree.json",
+      "module_count": 0,
+      "error": "    return runner.run(main)\n           ^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.12/asyncio/runners.py\", line 118, in run\n    return self._loop.run_until_complete(task)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.12/asyncio/base_events.py\", line 687, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"/root/soft/code/repo/CodeWiki/codewiki/cli/adapters/doc_generator.py\", line 311, in _run_backend_generation\n    raise APIError(f\"Dependency analysis failed: {e}\")\ncodewiki.cli.utils.errors.APIError: Dependency analysis failed: 'NoneType' object is not subscriptable\n",
+      "attempts": 1,
+      "last_run": 1784996449.3235917
+    }
+  }
+}

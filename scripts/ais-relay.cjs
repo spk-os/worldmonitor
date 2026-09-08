@@ -3255,7 +3255,7 @@ function fetchYahooChartDirect(symbol, query = '') {
     if (result) return result;
     if (!PROXY_URL) return null;
     if (Date.now() < _yahooConnectProxyCooldownUntil) return null;
-    const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+    const proxy = { ...parseProxyUrl(PROXY_URL) };
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}${query}`;
     return ytFetchViaProxy(url, proxy).then((resp) => {
       if (!resp?.ok) {
@@ -3743,7 +3743,7 @@ async function _fetchCoinPaprikaTickerById(id) {
   if (direct && typeof direct === 'object' && direct.id) return direct;
 
   if (!PROXY_URL) throw new Error(`CoinPaprika ${id} direct failed and no PROXY_URL configured`);
-  const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+  const proxy = { ...parseProxyUrl(PROXY_URL) };
   const resp = await ytFetchViaProxy(url, proxy);
   if (!resp?.ok) throw new Error(`CoinPaprika ${id} proxy HTTP ${resp?.status || 'unavailable'}`);
   const data = JSON.parse(resp.body);
@@ -6085,7 +6085,7 @@ async function seedWeatherAlerts() {
         if (!PROXY_URL) throw directErr;
         console.warn(`[Weather] NWS direct failed (${directErr.message}) — retrying via proxy`);
         const { proxyFetch } = require('./_proxy-utils.cjs');
-        const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+        const proxy = { ...parseProxyUrl(PROXY_URL) };
         const result = await proxyFetch(weatherUrl, proxy, { accept: 'application/geo+json', headers: { 'User-Agent': CHROME_UA }, timeoutMs: 15_000 });
         if (!result.ok) throw new Error(`HTTP ${result.status}`);
         return requireAlertFeatures(JSON.parse(result.buffer.toString('utf8')));
@@ -6335,7 +6335,7 @@ async function seedUsaSpending() {
       if (!PROXY_URL) { console.warn(`[Spending] Seed failed: ${directErr.message}`); return; }
       console.warn(`[Spending] Direct failed (${directErr.message}) — retrying via proxy`);
       const { proxyFetch } = require('./_proxy-utils.cjs');
-      const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+      const proxy = { ...parseProxyUrl(PROXY_URL) };
       const result = await proxyFetch(spendingUrl, proxy, {
         method: 'POST', body: spendingBody,
         headers: { 'Content-Type': 'application/json', 'User-Agent': CHROME_UA },
@@ -6446,7 +6446,7 @@ async function seedGscpi() {
       if (!PROXY_URL) throw directErr;
       console.warn(`[GSCPI] Direct failed (${directErr.message}) — retrying via proxy`);
       const { proxyFetch } = require('./_proxy-utils.cjs');
-      const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+      const proxy = { ...parseProxyUrl(PROXY_URL) };
       const result = await proxyFetch(GSCPI_CSV_URL, proxy, {
         accept: 'text/csv,text/plain', headers: { 'User-Agent': CHROME_UA }, timeoutMs: 20_000,
       });
@@ -7092,7 +7092,7 @@ async function seedUsniFleet() {
     } catch (directErr) { console.warn(`[USNI] Direct fetch failed: ${directErr?.message}, trying proxy`); }
     if (!fetched && PROXY_URL) {
       try {
-        const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+        const proxy = { ...parseProxyUrl(PROXY_URL) };
         const result = await ytFetchViaProxy(USNI_URL, proxy);
         if (result?.ok) {
           wpData = JSON.parse(result.body);
@@ -11270,7 +11270,7 @@ function handleYahooChartRequest(req, res) {
     if (_proxied) return;
     _proxied = true;
     if (!PROXY_URL) return _serveStaleOrError(502, 'Yahoo upstream failed, no proxy');
-    const proxy = { ...parseProxyUrl(PROXY_URL), tls: true };
+    const proxy = { ...parseProxyUrl(PROXY_URL) };
     ytFetchViaProxy(yahooUrl, proxy).then((proxyResp) => {
       if (!proxyResp?.ok) return _serveStaleOrError(proxyResp?.status || 502, 'Yahoo proxy failed');
       _serveYahooResult(proxyResp.body, 'relay-proxy');
