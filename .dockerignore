@@ -31,5 +31,6 @@ docs/Docs_To_Review
 tests
 # SPK-OS 补充排除（2026-09-08）：减少 Build Cache 暴涨
 docs_zh/
-blog-site/
-convex/
+blog-site/node_modules
+blog-site/dist
+
