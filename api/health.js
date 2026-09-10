@@ -172,10 +172,15 @@ const HEALTH_VERDICT_SNAPSHOT_TTL_SECONDS = 60;
 // Edge runtime mirror of scripts/china-coverage-manifest.mjs. Edge functions
 // cannot import scripts/; tests enforce key and status-projection parity.
 const CHINA_COVERAGE_SUMMARY_KEY = 'health:china-coverage:v1';
-// Consecutive non-healthy evaluations required before CHINA_DEGRADED is
-// reported. See projectChinaCoverageStatus for why the debounce lives here and
-// not in the summary's own `status` field.
-const CHINA_DEGRADED_MIN_CONSECUTIVE = 2;
+// China decision cards are useful for hours, not minutes. Keep health pending
+// for three hours after proven full operational coverage while the current partial
+// snapshot stays visible and the 15-minute producer records every attempt. The
+// same ceiling is enforced by the seed-age budget and freshness monitor.
+const CHINA_DECISION_SIGNALS_PENDING_MS = 3 * 60 * 60 * 1_000;
+const CHINA_TRANSIENT_COVERAGE_REASONS = new Set([
+  'CHINA_COVERAGE_PARTIAL',
+  'TRANSPORT_ERROR',
+]);
 const HEALTH_VERDICT_SNAPSHOT_TTL_MS = HEALTH_VERDICT_SNAPSHOT_TTL_SECONDS * 1_000;
 const HEALTH_VERDICT_REFRESH_LOCK_KEY = `${HEALTH_VERDICT_SNAPSHOT_KEY}:refresh-lock`;
 // The sweep can consume its full 8s timeout, followed by a 4s failure-log read
@@ -626,7 +631,7 @@ const SEED_META = {
     sourceFailure: [
       { warnAfterConsecutive: 2, failureCodePattern: /^FIRMS_PARTIAL_COVERAGE$/ },
       {
-        warnAfterConsecutive: 2, maxPendingMin: 15,
+        warnAfterConsecutive: 3, maxPendingMin: 180,
         successAtField: 'lastSourceSuccessAt',
         sources: ['cwfis', 'firms', 'bc'],
         failureCodePattern: /^CWFIS_SOURCE_FAILED$/,
@@ -790,7 +795,7 @@ const SEED_META = {
   // but no other unavailable cause.
   chinaDecisionSignals: {
     key: 'seed-meta:intelligence:china-decision-signals',
-    maxStaleMin: 60,
+    maxStaleMin: 180,
     minRecordCount: 6,
     decisionGroups: CHINA_DECISION_SIGNAL_GROUP_IDS,
   },
@@ -1365,7 +1370,7 @@ const SEED_META = {
   energyMixAll:         { key: 'seed-meta:economic:owid-energy-mix',   maxStaleMin: 50400 }, // same seed run as energyExposure; shares seed-meta key
   regulatoryActions:    { key: 'seed-meta:regulatory:actions',          maxStaleMin: 360 }, // 2h cron; 360min = 3x interval
   energySpineCountries: { key: 'seed-meta:energy:spine',                maxStaleMin: 2880 }, // daily cron (06:00 UTC); 2880min = 48h = 2x interval
-  electricityPrices:    { key: 'seed-meta:energy:electricity-prices',   maxStaleMin: 2880 }, // daily cron (14:00 UTC); 2880min = 48h = 2x interval
+  electricityPrices:    { key: 'seed-meta:energy:electricity-prices',   maxStaleMin: 3000 }, // daily 14:00 UTC; two intervals + 2h completion margin
   gasStorageCountries:  { key: 'seed-meta:energy:gas-storage-countries', maxStaleMin: 2880 }, // daily cron at 10:30 UTC; 2880min = 48h = 2x interval
   energyIntelligence:   { key: 'seed-meta:energy:intelligence',          maxStaleMin: 720 }, // 6h cron; 720min = 2x interval
   // `chinaCoverage` opts these three into the producer diagnostic below. An
@@ -1379,7 +1384,7 @@ const SEED_META = {
   ieaOilStocks:         { key: 'seed-meta:energy:iea-oil-stocks',        maxStaleMin: 60 * 24 * 40 }, // monthly cron on 15th; 40d threshold = TTL_SECONDS
   oilStocksAnalysis:    { key: 'seed-meta:energy:oil-stocks-analysis',   maxStaleMin: 60 * 24 * 50 }, // afterPublish of ieaOilStocks; 50d = matches seed-meta TTL (exceeds 40d data TTL)
   eiaPetroleum:         { key: 'seed-meta:energy:eia-petroleum',         maxStaleMin: 4320 }, // daily bundle cron (seed-bundle-energy-sources); 72h = 3× interval, well under 7d data TTL
-  jodiGas:              { key: 'seed-meta:energy:jodi-gas',               maxStaleMin: 60 * 24 * 40, chinaRow: true }, // monthly 35d cadence; 40d = cadence + 5d late-publisher grace. Data/meta TTL is 70d (2× cadence) so last-good outlives this gate and one missed monthly publish.
+  jodiGas:              { key: 'seed-meta:energy:jodi-gas',               maxStaleMin: 60 * 24 * 40, chinaRow: true }, // 15d bundle interval; 40d allows missed runs. Data/meta TTL is 70d so last-good outlives this gate and several intervals.
   lngVulnerability:     { key: 'seed-meta:energy:jodi-gas',               maxStaleMin: 60 * 24 * 40, chinaRow: true }, // written by jodi-gas seeder afterPublish; shares seed-meta key and the 70d GAS_TTL
   chokepointBaselines:  { key: 'seed-meta:energy:chokepoint-baselines', maxStaleMin: 60 * 24 * 400 }, // 400 days
   // maxStaleMin is 120d = 2x the 60-day bundle interval, matching the repo's
@@ -2461,8 +2466,16 @@ function readSeedMeta(seedCfg, keyMetaValues, keyMetaErrors, now) {
       partialGroups: decisionDiagnostics.partialGroups,
       staleGroups: decisionDiagnostics.staleGroups,
       unavailableGroups: decisionDiagnostics.unavailableGroups,
+      ...(decisionDiagnostics.coverageLastSuccessAt
+        ? { coverageLastSuccessAt: decisionDiagnostics.coverageLastSuccessAt }
+        : {}),
+      ...(decisionDiagnostics.coverageFailureInvalidReason
+        ? { coverageFailureInvalidReason: decisionDiagnostics.coverageFailureInvalidReason }
+        : {}),
     }
-    : null;
+    : seedCfg.decisionGroups
+      ? { coverageFailureInvalidReason: 'GROUP_DIAGNOSTICS_INVALID' }
+      : null;
   // Per-market coverage: optional { status, completedPages, failedPages, completionRatio, rejectedCount, failureReasons, retailers }
   // written by consumer-prices publish.ts and other seeders that track partial completion.
   // null when the seeder didn't write coverage fields.
@@ -2503,6 +2516,9 @@ function readSeedMeta(seedCfg, keyMetaValues, keyMetaErrors, now) {
         retailers: coverageRetailers,
       }
     : null;
+  const coverageCompletionRatioUsable = Number.isFinite(meta?.coverage?.completionRatio)
+    && meta.coverage.completionRatio >= 0
+    && meta.coverage.completionRatio <= 1;
 
   let synthesisFailure = null;
   if (seedCfg.synthesisFailure) {
@@ -2562,6 +2578,7 @@ function readSeedMeta(seedCfg, keyMetaValues, keyMetaErrors, now) {
   const chinaRow = projectJodiChinaRow(meta, seedCfg?.chinaRow);
   return {
     hasMeta: meta != null,
+    seedFetchedAt: fetchedAt,
     seedAge,
     seedStale,
     seedError: sourceDegraded || failedDatasets.length > 0,
@@ -2577,6 +2594,7 @@ function readSeedMeta(seedCfg, keyMetaValues, keyMetaErrors, now) {
     contentFreshness,
     decisionGroups,
     coverage,
+    coverageCompletionRatioUsable,
     errorCode,
     sourceFailure,
     synthesisFailure,
@@ -2604,6 +2622,7 @@ function isCascadeCovered(name, hasData, keyStrens, keyErrors) {
 function classifyKey(name, redisKey, opts, ctx) {
   const { keyStrens, keyErrors, keyMetaValues, keyMetaErrors, now } = ctx;
   const seedCfg = SEED_META[name];
+  ctx.containmentEvidenceByName?.delete(name);
   // #6095 audited this grace and DELIBERATELY kept it soft when the marker read
   // failed, unlike the content-freshness grace below. What it gates is why:
   //   1. It downgrades exactly the two "no records" verdicts — EMPTY (key
@@ -2683,6 +2702,7 @@ function classifyKey(name, redisKey, opts, ctx) {
     contentFreshness,
     decisionGroups,
     coverage,
+    coverageCompletionRatioUsable,
     errorCode,
     sourceFailure,
     synthesisFailure,
@@ -2841,6 +2861,10 @@ function classifyKey(name, redisKey, opts, ctx) {
     seedCfg?.requiredRedistributionPolicyVersion != null
     && redistributionPolicyVersion !== seedCfg.requiredRedistributionPolicyVersion
   ) status = 'POLICY_INCOMPATIBLE';
+  else if (
+    decisionGroups?.coverageFailureInvalidReason
+    || decisionGroups?.staleGroups?.length > 0
+  ) status = 'COVERAGE_PARTIAL';
   // Coverage threshold: producers that know their canonical shape size can
   // declare minRecordCount. When the writer reports a count below threshold
   // (e.g., 10/13 chokepoints because portwatch dropped some), this degrades
@@ -2875,9 +2899,7 @@ function classifyKey(name, redisKey, opts, ctx) {
   // producer wrote no usable block cannot prove anything about its content,
   // and "cannot prove" must never resolve to OK — that is exactly the
   // fresh-transport/complete-cardinality mask this branch exists to remove.
-  else if (seedCfg?.requireContentFreshness && !contentFreshness?.usable && !contentFreshnessPending) {
-    status = 'COVERAGE_DEGRADED';
-  }
+  else if (seedCfg?.requireContentFreshness && !contentFreshness?.usable && !contentFreshnessPending) status = 'COVERAGE_DEGRADED';
   else if (
     seedCfg?.minSuccessRate != null
     && coverage
@@ -2894,8 +2916,7 @@ function classifyKey(name, redisKey, opts, ctx) {
   // Fires AFTER all earlier failure paths so STALE_SEED, COVERAGE_PARTIAL,
   // EMPTY_*, etc. take precedence — STALE_CONTENT is "the seeder is healthy
   // and the data set is sized correctly, but the content itself is older than
-  // the seeder's content-age budget" (e.g. WHO Disease Outbreak News hasn't
-  // published in >9 days for the disease-outbreaks pilot).
+  // the seeder's content-age budget".
   // The opt-in signal is contentAge being non-null in seed-meta (presence of
   // meta.maxContentAgeMin); legacy seeders without it skip this branch.
   // 2026-05-04 health-readiness plan, Sprint 1.
@@ -3039,6 +3060,34 @@ function classifyKey(name, redisKey, opts, ctx) {
       entry.lastSynthesisFailureCode = synthesisFailure.lastSynthesisFailureCode;
     }
   }
+  // Diagnostic precedence must not skip a reader requirement: every required
+  // proof is checked here, even when an earlier stale/error verdict won. This
+  // proves that the current request found a real served payload; freshness is
+  // deliberately left to the unchanged diagnostic status.
+  ctx.containmentEvidenceByName?.set(name, {
+    status,
+    records: hasData ? metaCount : null,
+    usable: Number.isFinite(seedAge) && seedAge >= 0
+      && Number.isFinite(meta.seedFetchedAt) && meta.seedFetchedAt > 0 && meta.seedFetchedAt <= now
+      && (!synthesisFailure?.servedGeneratedAt || Date.parse(synthesisFailure.servedGeneratedAt) <= now)
+      && (seedCfg?.requiredRedistributionPolicyVersion == null
+        || redistributionPolicyVersion === seedCfg.requiredRedistributionPolicyVersion)
+      && !decisionGroups?.coverageFailureInvalidReason
+      && (seedCfg?.minRankableRecordCount == null || rankableRecordCount != null)
+      && (!seedCfg?.requireVulnerabilityCoverage || (coverage
+        && Object.keys(seedCfg.requireVulnerabilityCoverage)
+          .every((field) => Number.isFinite(coverage[field]))))
+      && (!seedCfg?.minPoolCounts || poolCounts !== null)
+      && (!seedCfg?.requireCoverage || coverage !== null)
+      && (!coverage || seedCfg?.minSuccessRate == null || coverageCompletionRatioUsable)
+      && (!seedCfg?.requireContentFreshness || contentFreshness?.usable || contentFreshnessPending)
+      && (!contentAge || (Number.isFinite(contentAge.newestItemAt) && contentAge.newestItemAt <= now
+        && Number.isFinite(contentAge.contentAgeMin) && contentAge.contentAgeMin >= 0))
+      && resilienceCacheState?.ok !== false
+      // These records include missing/stale input placeholders. A positive
+      // count alone cannot prove that the reader serves a usable index.
+      && !seedCfg?.enforceInputFreshUntil,
+  });
   return entry;
 }
 
@@ -3095,6 +3144,9 @@ const STATUS_COUNTS = {
 };
 
 function healthStatusBucket(entry, now) {
+  if (['COVERAGE_PARTIAL', 'CHINA_DEGRADED'].includes(entry?.status)
+    && typeof entry.chinaCoveragePendingUntil === 'string'
+    && !isExpiredDeadline(entry.chinaCoveragePendingUntil, now)) return 'ok';
   if (entry?.status === 'SEED_ERROR'
     && typeof entry.sourceFailurePendingUntil === 'string'
     && !isExpiredDeadline(entry.sourceFailurePendingUntil, now)) return 'ok';
@@ -3104,6 +3156,26 @@ function healthStatusBucket(entry, now) {
     && !isExpiredDeadline(entry.staleContentGraceUntil, now)
   ) return 'ok';
   return STATUS_COUNTS[entry?.status] ?? 'warn';
+}
+
+const CONTAINMENT_ELIGIBLE_STATUSES = new Set([
+  'STALE_SEED',
+  'SEED_ERROR',
+  'STALE_CONTENT',
+  'COVERAGE_PARTIAL',
+  'COVERAGE_DEGRADED',
+  'CHINA_DEGRADED',
+]);
+
+function isContainedHealthWarning(entry, evidence, now = Date.now()) {
+  return healthStatusBucket(entry, now) === 'warn'
+    && CONTAINMENT_ELIGIBLE_STATUSES.has(entry?.status)
+    && Number.isFinite(entry?.records)
+    && entry.records > 0
+    && evidence?.status === entry.status
+    && evidence.records === entry.records
+    && evidence.usable === true
+    && entry.readModelReady !== false;
 }
 
 // Orders the buckets above so classifyKey can compare two candidate verdicts
@@ -3185,7 +3257,7 @@ function isValidChinaCoverageSummary(candidate) {
   return candidate.status === expectedStatus;
 }
 
-function projectChinaCoverageStatus(raw, readError = false) {
+function projectChinaCoverageStatus(raw, readError = false, now = Date.now()) {
   if (readError) {
     return { status: 'REDIS_PARTIAL', chinaStatus: null, reason: 'SUMMARY_READ_FAILED' };
   }
@@ -3196,37 +3268,33 @@ function projectChinaCoverageStatus(raw, readError = false) {
     return { status: 'CHINA_UNAVAILABLE', chinaStatus: 'unavailable', reason: 'SUMMARY_INVALID' };
   }
 
-  let status = {
+  const status = {
     healthy: 'OK',
     degraded: 'CHINA_DEGRADED',
     unavailable: 'CHINA_UNAVAILABLE',
   }[candidate.status] ?? 'CHINA_UNAVAILABLE';
-  // Debounce DEGRADED only. The evaluator samples 16 sources once an hour, so a
-  // source that is degraded at the sampling instant and healthy moments later
-  // pins CHINA_DEGRADED for a full cycle — measured at ~50 minutes for a
-  // two-minute miss on 2026-08-25. Requiring a second consecutive observation
-  // costs one cycle of detection latency on a real outage, which is affordable
-  // here: this is a warn, and every source underneath carries its own probe with
-  // its own budget.
-  //
-  // UNAVAILABLE is never debounced — it is the more severe verdict, and holding
-  // it back would be the expensive direction to be wrong in.
-  //
-  // A summary with NO streak field (written before the producer shipped this)
-  // alarms exactly as it did before. Absent evidence must not read as evidence
-  // of health, or the rollout window would silence a genuine outage.
-  if (
-    status === 'CHINA_DEGRADED'
-    && candidate.degradedStreak === CHINA_DEGRADED_MIN_CONSECUTIVE - 1
-    && typeof candidate.degradedProblemKey === 'string'
-  ) {
-    status = 'OK';
-  }
+  // Hold DEGRADED only while the last proven healthy evaluation remains valid.
+  // Failed evaluations never advance that clock. UNAVAILABLE and missing or
+  // malformed timing evidence remain immediate.
+  const evaluatedAt = Date.parse(candidate.evaluatedAt ?? '');
+  const validLastHealthy = status === 'CHINA_DEGRADED'
+    && Number.isSafeInteger(candidate.lastHealthyAt)
+    && candidate.lastHealthyAt > 0
+    && candidate.lastHealthyAt <= evaluatedAt
+    && evaluatedAt <= now;
+  const pendingUntil = validLastHealthy
+    ? candidate.lastHealthyAt + CHINA_DECISION_SIGNALS_PENDING_MS
+    : null;
   const problems = Array.isArray(candidate.entries)
     ? candidate.entries
       .filter((entry) => entry?.launchStatus === 'launched' && entry?.status !== 'healthy')
       .map((entry) => ({ id: entry.id, status: entry.status, reasonCodes: entry.reasonCodes ?? [] }))
     : [];
+  const transientCoverageOnly = problems.length > 0 && problems.every((problem) => (
+    problem.status === 'degraded'
+    && problem.reasonCodes.length > 0
+    && problem.reasonCodes.every((reason) => CHINA_TRANSIENT_COVERAGE_REASONS.has(reason))
+  ));
   return {
     status,
     chinaStatus: candidate.status,
@@ -3240,15 +3308,21 @@ function projectChinaCoverageStatus(raw, readError = false) {
     ...(typeof candidate.degradedProblemKey === 'string'
       ? { degradedProblemKey: candidate.degradedProblemKey }
       : {}),
+    ...(Number.isSafeInteger(candidate.lastHealthyAt)
+      ? { lastHealthyAt: candidate.lastHealthyAt }
+      : {}),
+    ...(transientCoverageOnly && pendingUntil !== null && now < pendingUntil
+      ? { chinaCoveragePendingUntil: new Date(pendingUntil).toISOString() }
+      : {}),
     ...(problems.length > 0 ? { problems } : {}),
   };
 }
 
-function composeChinaCoverageStatus(entry, raw, readError = false) {
+function composeChinaCoverageStatus(entry, raw, readError = false, now = Date.now()) {
   if (!entry || !['OK', 'STALE_SEED', 'SEED_ERROR'].includes(entry.status)) return entry;
 
   const seedStatus = entry.status;
-  const projected = projectChinaCoverageStatus(raw, readError);
+  const projected = projectChinaCoverageStatus(raw, readError, now);
   if (seedStatus === 'OK') return { ...entry, ...projected };
 
   // Preserve writer-health failures when the last summary was healthy, but do
@@ -3261,15 +3335,50 @@ function composeChinaCoverageStatus(entry, raw, readError = false) {
   return { ...entry, ...projected, seedStatus };
 }
 
+function composeChinaDecisionSignalsStatus(entry, _chinaCoverageEntry, now) {
+  if (entry?.status !== 'COVERAGE_PARTIAL') return entry;
+
+  const decisionProblems = Array.isArray(entry.decisionGroups?.unavailableGroups)
+    ? entry.decisionGroups.unavailableGroups
+    : [];
+  const lastSuccessAt = entry.decisionGroups?.coverageLastSuccessAt;
+  const requiredDecisionGroups = SEED_META.chinaDecisionSignals.minRecordCount;
+  const validCoverageShortfall = decisionProblems.length > 0
+    && !entry.decisionGroups?.coverageFailureInvalidReason
+    && !entry.decisionGroups?.staleGroups?.length
+    && entry.minRecordCount === requiredDecisionGroups
+    && entry.records === entry.decisionGroups?.operationallyCovered
+    && entry.records > 0
+    && entry.records < requiredDecisionGroups;
+  if (validCoverageShortfall) {
+    const pendingUntil = lastSuccessAt + CHINA_DECISION_SIGNALS_PENDING_MS;
+    if (Number.isSafeInteger(lastSuccessAt) && now < pendingUntil) {
+      return {
+        ...entry,
+        chinaCoveragePendingUntil: new Date(pendingUntil).toISOString(),
+      };
+    }
+  }
+
+  return entry;
+}
+
 function composeScorecardReadModelStatus(entry, raw, readError = false) {
   if (!entry) return entry;
-  if (readError) return { ...entry, status: 'REDIS_PARTIAL', readModelReady: false };
+  if (readError) {
+    return { ...entry, status: 'REDIS_PARTIAL', readModelReady: false };
+  }
   const readModelReady = Number(raw) === 1;
   if (readModelReady) return { ...entry, readModelReady: true };
   if (STATUS_COUNTS[entry.status] === 'crit' || entry.status === 'SEED_ERROR') {
     return { ...entry, readModelReady: false };
   }
-  return { ...entry, status: 'COVERAGE_PARTIAL', seedStatus: entry.status, readModelReady: false };
+  return {
+    ...entry,
+    status: 'COVERAGE_PARTIAL',
+    seedStatus: entry.status,
+    readModelReady: false,
+  };
 }
 
 function parseHealthVerdictSnapshot(raw, now, { requireChecks = true } = {}) {
@@ -3331,8 +3440,8 @@ function isExpiredDeadline(raw, now) {
 
 // Every per-entry softening deadline a snapshot can carry, in one place. Both
 // readers below walk this table instead of repeating a `hasOwnProperty` +
-// `isExpiredDeadline` block per field, so adding a FOURTH softening is one
-// entry here rather than two more near-identical branches that can drift apart.
+// `isExpiredDeadline` block per field, so adding another softening is one
+// entry here rather than more near-identical branches that can drift apart.
 //
 // `kind` decides which `hasExpiredActivationGrace` toggle governs the field.
 // `status` pins a field to one status where the field alone is not proof:
@@ -3343,6 +3452,7 @@ const ENTRY_SOFTENING_DEADLINES = [
   { field: 'contentFreshnessPendingUntil', kind: 'content', status: null },
   { field: 'staleContentGraceUntil', kind: 'content', status: null },
   { field: 'sourceFailurePendingUntil', kind: 'source', status: 'SEED_ERROR' },
+  { field: 'chinaCoveragePendingUntil', kind: 'source', status: null },
 ];
 
 function entryDeadlineRaw(entry, { field, status }) {
@@ -3434,24 +3544,46 @@ function snapshotTtlSeconds(snapshot, now) {
  * ROLLOUT_PENDING is NOT — were pinned against a copy rather than against this
  * code. Subtracting a new bucket here would have kept every test green.
  *
- * `onDemandWarn` is the ONLY bucket subtracted: an on-demand key nobody has
- * requested yet is warn-level for visibility and must not flip the verdict.
- * ROLLOUT_PENDING deliberately stays inside `realWarnCount` (#6059) — it is on a
- * clock, and its escalation to crit is the deadline, not operator attention.
+ * `realWarnCount` preserves the diagnostic warning census by subtracting only
+ * on-demand misses. Availability then subtracts the explicit contained subset;
+ * those defects stay actionable in `summary.warn` and `problems`.
+ * ROLLOUT_PENDING is never contained (#6059): it stays availability-affecting
+ * until its deadline promotes a missing payload to critical.
  */
 function computeOverallStatus(counts, totalChecks) {
   const realWarnCount = counts.warn - counts.onDemandWarn;
+  const containedWarnCount = Number.isInteger(counts.containedWarn)
+    && counts.containedWarn >= 0
+    && counts.containedWarn <= realWarnCount
+    ? counts.containedWarn
+    : 0;
+  const availabilityWarnCount = realWarnCount - containedWarnCount;
   const critCount = counts.crit;
 
-  let overall;
-  if (critCount === 0 && realWarnCount === 0) overall = 'HEALTHY';
-  else if (critCount === 0) overall = 'WARNING';
-  // Degraded threshold scales with registry size so adding keys doesn't
-  // silently raise the page-out bar. ~3% of total keys (was hardcoded 3).
-  else if (critCount / totalChecks <= 0.03) overall = 'DEGRADED';
-  else overall = 'UNHEALTHY';
+  if (critCount > 0) {
+    // Critical severity is shared by both verdicts. The threshold scales with
+    // registry size so adding keys does not silently raise the page-out bar.
+    const overall = critCount / totalChecks <= 0.03 ? 'DEGRADED' : 'UNHEALTHY';
+    return {
+      overall,
+      diagnosticOverall: overall,
+      realWarnCount,
+      critCount,
+    };
+  }
 
-  return { overall, realWarnCount, critCount };
+  const diagnosticOverall = realWarnCount > 0 ? 'WARNING' : 'HEALTHY';
+  const overall = availabilityWarnCount === 0
+    && containedWarnCount / totalChecks <= 0.03
+    ? 'HEALTHY'
+    : 'WARNING';
+
+  return {
+    overall,
+    diagnosticOverall,
+    realWarnCount,
+    critCount,
+  };
 }
 
 // Failure-log / ?history=1 problem set. Distinct from the compact `problems` map
@@ -3472,6 +3604,69 @@ function collectFailureLogProblems(checks, now = Date.now()) {
   };
 }
 
+function buildFailureLogPersistencePlan({
+  verdict,
+  diagnostics,
+  containedWarnCount,
+  previousSignature,
+  now,
+}) {
+  const {
+    overall: availabilityOverall,
+    diagnosticOverall,
+    critCount,
+    realWarnCount: warnCount,
+  } = verdict;
+  const { problemKeys, sigKeys } = diagnostics;
+
+  if (problemKeys.length === 0) {
+    // A later recurrence of the same problem set is a new incident only after
+    // a diagnostic recovery, independent of the public availability verdict.
+    return {
+      action: 'clear',
+      commands: [['DEL', 'health:failure-log-sig']],
+    };
+  }
+
+  const entry = {
+    at: new Date(now).toISOString(),
+    status: diagnosticOverall,
+    ...(diagnosticOverall !== availabilityOverall
+      ? { availabilityStatus: availabilityOverall, containedWarnCount }
+      : {}),
+    critCount,
+    warnCount,
+    problems: problemKeys,
+  };
+  const signature = `${diagnosticOverall}|${sigKeys.join(',')}`;
+  const appendIncident = signature !== previousSignature;
+  const commands = [
+    ['SET', 'health:last-failure', JSON.stringify(entry), 'EX', 86400],
+  ];
+
+  if (appendIncident) {
+    commands.push(
+      ['LPUSH', 'health:failure-log', JSON.stringify(entry)],
+      ['LTRIM', 'health:failure-log', 0, 49],
+    );
+  }
+
+  // Refresh history and its signature together while an incident is active:
+  // neither duplicate it after 24h nor lose its only history entry after 7d.
+  commands.push(
+    ['EXPIRE', 'health:failure-log', 86400 * 7],
+    ['SET', 'health:failure-log-sig', signature, 'EX', 86400],
+  );
+
+  return {
+    action: 'persist',
+    appendIncident,
+    entry,
+    signature,
+    commands,
+  };
+}
+
 function healthResponseBody(snapshot, compact) {
   const body = {
     status: snapshot.status,
@@ -3486,7 +3681,7 @@ function healthResponseBody(snapshot, compact) {
 
   const entries = snapshot.checks
     ? Object.entries(snapshot.checks).filter(
-      ([name, check]) => name !== 'chinaDecisionSignals' && (
+      ([name, check]) => (
         isProblemStatus(check.status)
         || (
           name === 'chinaCoverage'
@@ -3500,19 +3695,28 @@ function healthResponseBody(snapshot, compact) {
   const problems = Object.fromEntries(entries.filter(([, check]) => !isPendingHealthEntry(check, evaluatedAt)));
   const pending = Object.fromEntries(entries.filter(([, check]) => isPendingHealthEntry(check, evaluatedAt)));
   // Older compact snapshots may predate the operator-only China health
-  // projection. Strip it again at the response boundary so a cached value
-  // cannot leak source freshness details to anonymous status readers.
+  // projection. Reduce it to the public verdict again at the response boundary
+  // so a cached value cannot leak source freshness details to anonymous status
+  // readers while its warning still reconciles with summary.warn.
   // Same rule, applied per field rather than per check (#6060): a check's
   // STATUS is public, but its named entities are operator-only. `staleCountries`
   // and the decision-group breakdown identify WHICH source is degraded, which
-  // is exactly what the chinaDecisionSignals carve-out above exists to
+  // is exactly what the per-entry chinaDecisionSignals projection below exists to
   // withhold. `chinaRow` (#6395) names a country and says which part of a JODI
   // source is unusable, so it falls under the same rule. Runs on both shapes so
   // a cached compact snapshot written before this rule is scrubbed on the way
   // out too.
   for (const collection of [problems, pending]) {
-    delete collection.chinaDecisionSignals;
     for (const [name, check] of Object.entries(collection)) {
+      if (name === 'chinaDecisionSignals') {
+        collection[name] = { status: check?.status };
+        for (const { field } of ENTRY_SOFTENING_DEADLINES) {
+          if (Object.prototype.hasOwnProperty.call(check ?? {}, field)) {
+            collection[name][field] = check[field];
+          }
+        }
+        continue;
+      }
       if (check?.contentFreshness === undefined
         && check?.decisionGroups === undefined
         && check?.chinaRow === undefined) continue;
@@ -3859,7 +4063,9 @@ export async function handleHealth(req, ctx, options = {}) {
     rolloutPendingUntilMs.set('fredRatesSeeder', fredRatesRolloutUntil);
   }
 
+  const containmentEvidenceByName = new Map();
   const classifyCtx = {
+    containmentEvidenceByName,
     keyStrens,
     keyErrors,
     keyMetaValues,
@@ -3872,7 +4078,16 @@ export async function handleHealth(req, ctx, options = {}) {
   };
   const checks = {};
   const contentFreshnessPendingUntil = {};
-  const counts = { ok: 0, warn: 0, onDemandWarn: 0, staleContent: 0, rolloutPending: 0, pending: 0, crit: 0 };
+  const counts = {
+    ok: 0,
+    warn: 0,
+    containedWarn: 0,
+    onDemandWarn: 0,
+    staleContent: 0,
+    rolloutPending: 0,
+    pending: 0,
+    crit: 0,
+  };
   let totalChecks = 0;
 
   const sources = [
@@ -3884,7 +4099,19 @@ export async function handleHealth(req, ctx, options = {}) {
       totalChecks++;
       let entry = classifyKey(name, redisKey, opts, classifyCtx);
       if (name === 'chinaCoverage') {
-        entry = composeChinaCoverageStatus(entry, chinaCoverageRaw, Boolean(chinaCoverageResult?.error));
+        entry = composeChinaCoverageStatus(
+          entry,
+          chinaCoverageRaw,
+          Boolean(chinaCoverageResult?.error),
+          evaluationNow,
+        );
+        const evidence = containmentEvidenceByName.get(name);
+        const evaluatedAt = Date.parse(entry.evaluatedAt ?? '');
+        if (evidence && evidence.records === entry.records
+          && Number.isFinite(evaluatedAt) && evaluatedAt <= evaluationNow
+          && !entry.problems?.some((problem) => problem.status === 'unavailable')) {
+          evidence.status = entry.status;
+        }
       }
       if (name === 'scorecardFiveFactor') {
         entry = composeScorecardReadModelStatus(
@@ -3899,6 +4126,12 @@ export async function handleHealth(req, ctx, options = {}) {
       }
     }
   }
+
+  checks.chinaDecisionSignals = composeChinaDecisionSignalsStatus(
+    checks.chinaDecisionSignals,
+    checks.chinaCoverage,
+    evaluationNow,
+  );
 
   // Now that every key has a status, claim (or read back) the one durable
   // deadline per STALE_CONTENT source and publish it. Only the claim half is
@@ -3926,9 +4159,13 @@ export async function handleHealth(req, ctx, options = {}) {
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(graceCleanup);
   }
 
-  for (const entry of Object.values(checks)) {
+  for (const [name, entry] of Object.entries(checks)) {
     const bucket = healthStatusBucket(entry, evaluationNow);
     counts[bucket]++;
+    const evidence = containmentEvidenceByName.get(name);
+    if (isContainedHealthWarning(entry, evidence, evaluationNow)) {
+      counts.containedWarn++;
+    }
     if (isPendingHealthEntry(entry, evaluationNow)) counts.pending++;
     if (entry.status === 'EMPTY_ON_DEMAND') counts.onDemandWarn++;
     // STALE_CONTENT = "seeder is fresh but the upstream DATA stopped advancing"
@@ -3942,49 +4179,38 @@ export async function handleHealth(req, ctx, options = {}) {
     if (entry.status === 'ROLLOUT_PENDING') counts.rolloutPending++;
   }
 
-  const { overall, realWarnCount, critCount } = computeOverallStatus(counts, totalChecks);
+  const {
+    overall,
+    diagnosticOverall,
+    realWarnCount,
+    critCount,
+  } = computeOverallStatus(counts, totalChecks);
 
-  if (overall !== 'HEALTHY') {
-    // problemKeys includes seedAgeMin for the snapshot (useful for post-mortem),
-    // but the dedupe signature uses only key:status (no age) so a long STALE_SEED
-    // window doesn't produce a new log entry on every poll.
-    const { problemKeys, sigKeys } = collectFailureLogProblems(checks, evaluationNow);
-    console.log('[health] %s problems=[%s]', overall, problemKeys.join(', '));
-    const failureLogEntry = {
-      at: new Date(evaluationNow).toISOString(),
-      status: overall,
-      critCount,
-      warnCount: realWarnCount,
-      problems: problemKeys,
-    };
-    // Dedupe: only LPUSH when the incident signature (status + problem set,
-    // excluding seedAgeMin) changes. Read the previous sig first, then write
-    // everything (last-failure + sig + LPUSH) in one atomic pipeline so the
-    // sig only advances when the LPUSH succeeds. If the pipeline fails, the
-    // sig stays stale and the next poll retries the append.
-    const sig = `${overall}|${sigKeys.join(',')}`;
-    const prevSigResult = await redisPipeline([['GET', 'health:failure-log-sig']], 4_000).catch(() => null);
-    const prevSig = prevSigResult?.[0]?.result ?? '';
-    const persistCmds = [
-      ['SET', 'health:last-failure', JSON.stringify(failureLogEntry), 'EX', 86400],
-    ];
-    if (sig !== prevSig) {
-      persistCmds.push(
-        ['LPUSH', 'health:failure-log', JSON.stringify(failureLogEntry)],
-        ['LTRIM', 'health:failure-log', 0, 49],
-        ['EXPIRE', 'health:failure-log', 86400 * 7],
-        ['SET', 'health:failure-log-sig', sig, 'EX', 86400],
-      );
-    }
-    const persist = redisPipeline(persistCmds, 4_000).catch(() => {});
-    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(persist);
-  } else {
-    // Clear the sig on recovery so a recurrence of the same problem set
-    // after a healthy gap is logged as a new incident, not deduped against
-    // the previous one.
-    const clear = redisPipeline([['DEL', 'health:failure-log-sig']], 4_000).catch(() => {});
-    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(clear);
+  // Incident history follows actionable diagnostics, not the public
+  // availability verdict. A contained defect may intentionally leave uptime
+  // HEALTHY, but it must remain visible to operators and strict monitors.
+  const diagnostics = collectFailureLogProblems(checks, evaluationNow);
+  const { problemKeys } = diagnostics;
+  if (problemKeys.length > 0) {
+    console.log('[health] %s problems=[%s]', diagnosticOverall, problemKeys.join(', '));
   }
+  const persistFailureLog = async () => {
+    let previousSignature = '';
+    if (problemKeys.length > 0) {
+      const result = await redisPipeline([['GET', 'health:failure-log-sig']], 4_000).catch(() => null);
+      previousSignature = result?.[0]?.result ?? '';
+    }
+    const persistencePlan = buildFailureLogPersistencePlan({
+      verdict: { overall, diagnosticOverall, realWarnCount, critCount },
+      diagnostics,
+      containedWarnCount: counts.containedWarn,
+      previousSignature,
+      now: evaluationNow,
+    });
+    await redisPipeline(persistencePlan.commands, 4_000).catch(() => {});
+  };
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(persistFailureLog());
+  else await persistFailureLog();
 
   const verdictSnapshot = {
     status: overall,
@@ -3994,6 +4220,10 @@ export async function handleHealth(req, ctx, options = {}) {
       // `warn` excludes on-demand-empty (cosmetic warns); `onDemandWarn` is
       // surfaced separately so readers can reconcile against `overall`.
       warn: realWarnCount,
+      // Subset of `warn`: actionable source defects that still prove a usable
+      // metadata-backed payload. These remain in `problems` even when the
+      // small-cohort availability verdict stays HEALTHY.
+      containedWarn: counts.containedWarn,
       onDemandWarn: counts.onDemandWarn,
       // `staleContent` counts every STALE_CONTENT diagnosis (fresh seeder,
       // frozen upstream data — issue #3845), so a frozen feed is visible
@@ -4076,6 +4306,7 @@ export const __testing__ = {
   classifyKey,
   healthResponseBody,
   collectFailureLogProblems,
+  buildFailureLogPersistencePlan,
   ACTIVATION_MARKERS,
   CONTENT_FRESHNESS_ROLLOUT_UNTIL_MS,
   RUNTIME_ROLLOUT_PENDING_POLICIES,
@@ -4092,6 +4323,7 @@ export const __testing__ = {
   staleContentGraceUntilMs,
   applyStaleContentGrace,
   healthStatusBucket,
+  isContainedHealthWarning,
   computeOverallStatus,
   hasExpiredActivationGrace,
   snapshotTtlSeconds,
@@ -4109,8 +4341,10 @@ export const __testing__ = {
   HEALTH_VERDICT_REFRESH_LOCK_KEY,
   HEALTH_VERDICT_REFRESH_WAIT_MS,
   CHINA_COVERAGE_SUMMARY_KEY,
+  CHINA_DECISION_SIGNALS_PENDING_MS,
   projectChinaCoverageStatus,
   composeChinaCoverageStatus,
+  composeChinaDecisionSignalsStatus,
   composeScorecardReadModelStatus,
   healthVerdictRedisKey,
   parseHealthVerdictSnapshot,

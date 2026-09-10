@@ -125,47 +125,34 @@ function replaceOgLocale(html: string, locale: string): string {
   return html;
 }
 
-function stripExistingDocsHreflang(html: string): string {
-  return html.replace(
-    /\s*<link\b[^>]*\brel=["']alternate["'][^>]*\bhreflang=["'][^"']+["'][^>]*>/gi,
-    '',
-  );
-}
-
-function replaceDocsCanonical(html: string, pathname: string): string {
+function rewriteDocsHeadLinks(html: string, pathname: string): string {
   const href = docsAbsoluteUrl(pathname).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   const canonical = `<link rel="canonical" href="${href}" />`;
-  return html.replace(/(<head\b[^>]*>)([\s\S]*?)(<\/head>)/i, (_match, open, head: string, close) => {
-    let replaced = false;
-    const rewritten = head.replace(
-      /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<link\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
-      (tag) => {
-        if (!/^<link\b/i.test(tag)) return tag;
-        const rel = [...tag.matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)]
-          .find((attribute) => attribute[1]?.toLowerCase() === 'rel');
-        if (!(rel?.[2] ?? rel?.[3] ?? rel?.[4] ?? '').toLowerCase().split(/\s+/).includes('canonical')) return tag;
-        if (replaced) return '';
-        replaced = true;
-        return canonical;
-      },
-    );
-    return `${open}${rewritten}${replaced ? '' : canonical}${close}`;
-  });
-}
-
-function injectAfterCanonical(html: string, linkTags: string[]): string {
-  if (linkTags.length === 0) return html;
-  const block = linkTags.join('');
-  if (/<link\b[^>]*\brel=["']canonical["'][^>]*>/i.test(html)) {
-    return html.replace(
-      /(<link\b[^>]*\brel=["']canonical["'][^>]*>)/i,
-      `$1${block}`,
-    );
-  }
-  if (/<\/head>/i.test(html)) {
-    return html.replace(/<\/head>/i, `${block}</head>`);
-  }
-  return `${html}${block}`;
+  const alternates = buildDocsHreflangLinkTags(pathname).join('');
+  let inHead = false;
+  let replaced = false;
+  let inserted = false;
+  const rewritten = html.replace(
+    /<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1(?:[\t\n\f\r ][^>]*|\/[^>]*)?>|<(?:head|\/head|link)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
+    (tag) => {
+      if (/^<head[\t\n\f\r >]/i.test(tag)) inHead = true;
+      if (/^<\/head[\t\n\f\r >]/i.test(tag) && inHead) {
+        inHead = false;
+        inserted = true;
+        return `${replaced ? '' : canonical}${alternates}${tag}`;
+      }
+      if (!inHead || !/^<link\b/i.test(tag)) return tag;
+      const attributes = [...tag.matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)];
+      const rel = attributes.find((attribute) => attribute[1]?.toLowerCase() === 'rel');
+      const relations = (rel?.[2] ?? rel?.[3] ?? rel?.[4] ?? '').toLowerCase().split(/\s+/);
+      if (relations.includes('alternate') && attributes.some((attribute) => attribute[1]?.toLowerCase() === 'hreflang')) return '';
+      if (!relations.includes('canonical')) return tag;
+      if (replaced) return '';
+      replaced = true;
+      return canonical;
+    },
+  );
+  return inserted ? rewritten : `${rewritten}${alternates}`;
 }
 
 const CANONICAL_WEBSITE_ID = WEBSITE_ID;
@@ -176,7 +163,7 @@ const DOCS_WEBSITE_IDS = new Set([
   `${DOCS_PUBLIC_ORIGIN}/docs/#website`,
 ]);
 const JSON_LD_SCRIPT_RE =
-  /<script\b(?=[^>]*\btype=["']application\/ld\+json["'])[^>]*>([\s\S]*?)<\/script>/gi;
+  /<script\b(?=[^>]*\btype\s*=\s*["']application\/ld\+json["'])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r ][^>]*|\/[^>]*)?>/gi;
 
 /** `@type` may be a string or an array of strings in valid JSON-LD. */
 function hasJsonLdType(node: Record<string, unknown>, type: string): boolean {
@@ -195,7 +182,13 @@ function isMintlifyAgent(value: unknown): boolean {
   const agent = value as Record<string, unknown>;
   const name = typeof agent.name === 'string' ? agent.name.toLowerCase() : '';
   const url = typeof agent.url === 'string' ? agent.url.toLowerCase() : '';
-  return name.includes('mintlify') || url.includes('mintlify.com');
+  if (name.includes('mintlify')) return true;
+  try {
+    const hostname = new URL(url).hostname;
+    return hostname === 'mintlify.com' || hostname.endsWith('.mintlify.com');
+  } catch {
+    return false;
+  }
 }
 
 function isWebSiteNode(node: unknown): node is Record<string, unknown> {
@@ -249,19 +242,23 @@ function collapseCanonicalWebSite(node: Record<string, unknown>): Record<string,
 }
 
 /**
- * Walk every node at every depth — a WebSite can sit at the top level, inside a
+ * Collapse canonical Organization bodies to references and prune WebSites at
+ * every depth. These nodes can sit at the top level, inside a
  * top-level array, under `@graph`, or nested beneath any property such as
  * `mainEntity`. Returns null when the value itself must be removed.
  */
-function pruneWebSites(value: unknown): unknown | null {
+function pruneDocsEntities(value: unknown): unknown | null {
   if (Array.isArray(value)) {
-    // pruneWebSites returns null for a droppable entry, so mapping then
+    // pruneDocsEntities returns null for a droppable entry, so mapping then
     // discarding nulls removes and recurses in one pass.
     return value
-      .map((entry) => pruneWebSites(entry))
+      .map((entry) => pruneDocsEntities(entry))
       .filter((entry) => entry !== null);
   }
   if (!value || typeof value !== 'object') return value;
+  if ((value as Record<string, unknown>)['@id'] === ORGANIZATION_ID) {
+    return { '@id': ORGANIZATION_ID };
+  }
   if (shouldDropWebSite(value)) return null;
 
   const node = collapseCanonicalWebSite(value as Record<string, unknown>);
@@ -271,7 +268,7 @@ function pruneWebSites(value: unknown): unknown | null {
 
   const next: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(node)) {
-    const pruned = pruneWebSites(nested);
+    const pruned = pruneDocsEntities(nested);
     if (pruned === null) continue;
     next[key] = pruned;
   }
@@ -283,7 +280,7 @@ function rewriteDocsJsonLdValue(
   pathname?: string,
   allowArticleInjection = true,
 ): unknown | null {
-  const pruned = pruneWebSites(rewriteDocsWebsiteIds(value));
+  const pruned = pruneDocsEntities(rewriteDocsWebsiteIds(value));
   if (pruned === null) return null;
   const attributed = withDocsArticleAuthor(withDocsSpeakable(pruned));
   const withArticle = allowArticleInjection
@@ -329,21 +326,21 @@ function docsSlugForPathname(pathname: string | undefined): string | null {
 }
 
 /**
- * Backfill dateModified onto upstream Article nodes that lack it, from the
+ * Backfill publication and modification dates onto upstream Article nodes from the
  * same build-time manifest the injection path uses. An upstream shape flip
  * that drops dates must not ship dateless articles silently; unknown slugs
  * stay untouched rather than invented.
  */
 function withDocsArticleDates(value: unknown, pathname?: string): unknown {
   const slug = docsSlugForPathname(pathname);
-  const dateModified = slug ? DOCS_PAGE_DATES[slug] : undefined;
-  if (!dateModified) return value;
+  const dates = slug ? DOCS_PAGE_DATES[slug] : undefined;
+  if (!dates) return value;
   for (const node of collectJsonLdNodes(value)) {
     if (
-      (hasJsonLdType(node, 'Article') || hasJsonLdType(node, 'TechArticle'))
-      && node.dateModified == null
+      hasJsonLdType(node, 'Article') || hasJsonLdType(node, 'TechArticle')
     ) {
-      node.dateModified = dateModified;
+      node.datePublished ??= dates.datePublished;
+      node.dateModified ??= dates.dateModified;
     }
   }
   return value;
@@ -351,7 +348,7 @@ function withDocsArticleDates(value: unknown, pathname?: string): unknown {
 /**
  * Inject a full Article node when upstream ships a bare WebPage. Every field
  * is derived, never invented: headline/description/url from the page node,
- * dateModified from the build-time manifest for this slug, publisher/author
+ * dates from the build-time manifest for this slug, publisher/author
  * from the canonical Organization. Missing page name or missing manifest date
  * means no injection — a dateless or nameless Article is worse than none.
  */
@@ -363,8 +360,8 @@ function withDocsArticleNode(value: unknown, pathname?: string): unknown {
   const page = nodes.find((node) => hasJsonLdType(node, 'WebPage'));
   if (!page || typeof page.name !== 'string' || page.name.trim().length === 0) return value;
   const slug = docsSlugForPathname(pathname);
-  const dateModified = slug ? DOCS_PAGE_DATES[slug] : undefined;
-  if (!dateModified) return value;
+  const dates = slug ? DOCS_PAGE_DATES[slug] : undefined;
+  if (!dates) return value;
   const pageUrl = typeof page.url === 'string' && page.url.length > 0
     ? page.url
     : `${DOCS_PUBLIC_ORIGIN}${pathname ?? '/docs/'}`;
@@ -372,7 +369,8 @@ function withDocsArticleNode(value: unknown, pathname?: string): unknown {
     '@type': ['Article', 'TechArticle'],
     '@id': `${pageUrl}#article`,
     headline: page.name,
-    dateModified,
+    datePublished: dates.datePublished,
+    dateModified: dates.dateModified,
     publisher: { '@id': ORGANIZATION_ID },
     author: { '@id': ORGANIZATION_ID },
   };
@@ -489,7 +487,7 @@ export function rewriteDocsLocaleHtml(html: string, pathname: string): string {
   const pair = resolveDocsLocalePair(pathname);
   if (!pair) return html;
 
-  let next = replaceDocsCanonical(stripExistingDocsHreflang(html), pathname);
+  let next = rewriteDocsHeadLinks(html, pathname);
   if (pair.active === 'zh') {
     next = replaceHtmlLang(next, DOCS_ZH_HREFLANG);
     next = replaceOgLocale(next, 'zh_CN');
@@ -497,7 +495,6 @@ export function rewriteDocsLocaleHtml(html: string, pathname: string): string {
     next = replaceHtmlLang(next, DOCS_EN_HREFLANG);
     next = replaceOgLocale(next, 'en_US');
   }
-  next = injectAfterCanonical(next, buildDocsHreflangLinkTags(pathname));
   return rewriteDocsEntityGraph(next, pathname);
 }
 
