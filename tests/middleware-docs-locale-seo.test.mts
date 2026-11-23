@@ -41,7 +41,12 @@ describe('middleware docs locale SEO proxy', () => {
         const graph = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1])['@graph'];
         assert.deepEqual(graph[0], { '@id': id });
         assert.deepEqual(graph[1].publisher, { '@id': id });
-        assert.deepEqual(graph[1].author, { '@id': id });
+        assert.deepEqual(graph[1].author, {
+          '@id': id,
+          '@type': 'Organization',
+          name: 'World Monitor',
+          url: 'https://www.worldmonitor.app/',
+        });
         assert.deepEqual(graph[1].provider, otherOrganization);
       }
     } finally {
@@ -122,7 +127,11 @@ describe('middleware docs locale SEO proxy', () => {
         });
         mock.method(globalThis, 'fetch', async () => upstream);
         const response = await middleware(new Request('https://copy.example/docs/zh/about', { headers: { accept: 'text/html' } }));
-        assert.equal(response, upstream);
+        assert.ok(response instanceof Response);
+        assert.equal(response.status, status);
+        assert.equal(response.headers.get('location'), '/docs/about');
+        assert.equal(response.headers.get('content-type'), contentType);
+        assert.equal(await response.text(), '<html><head></head><body>unchanged</body></html>');
       }
     } finally {
       globalThis.fetch = originalFetch;

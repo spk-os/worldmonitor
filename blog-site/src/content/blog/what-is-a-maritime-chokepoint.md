@@ -6,14 +6,14 @@ keywords: "maritime chokepoint, shipping chokepoint, Strait of Hormuz, Suez Cana
 audience: "Logistics teams, maritime analysts, commodity traders, students, geopolitical risk readers"
 heroImage: "/blog/images/blog/what-is-a-maritime-chokepoint.jpg"
 pubDate: "2026-06-13"
-modifiedDate: "2026-09-04"
+modifiedDate: "2026-09-10"
 ---
 
 A maritime chokepoint is a narrow passage where a large share of global trade, energy, food, or military movement must pass through a small physical space.
 
 Chokepoints matter because rerouting is expensive, slow, or sometimes impossible. When a canal, strait, or sea lane is disrupted, the effects can move from vessel schedules to freight rates, commodity prices, insurance costs, factory inventories, and national security planning.
 
-The familiar examples are the Strait of Hormuz, Suez Canal, Panama Canal, Bab el-Mandeb, Strait of Malacca, Bosporus, and Taiwan Strait. But the operational question is not just "is this place famous?" It is:
+The familiar examples are the Strait of Hormuz, Suez Canal, Panama Canal, Bab el-Mandeb, Strait of Malacca, Bosporus, and [Taiwan Strait](https://www.worldmonitor.app/crises/taiwan-strait-tensions/). But the operational question is not just "is this place famous?" It is:
 
 > Is the passage strategically concentrated, exposed to disruption, and connected to a trade or energy flow that matters?
 
@@ -41,19 +41,19 @@ WorldMonitor's canonical chokepoint registry includes:
 
 | Canonical id | Public name |
 |---|---|
-| `hormuz_strait` | Strait of Hormuz |
-| `malacca_strait` | Strait of Malacca |
-| `suez` | Suez Canal / SUMED |
-| `bab_el_mandeb` | Bab el-Mandeb |
-| `panama` | Panama Canal |
-| `taiwan_strait` | Taiwan Strait |
-| `cape_of_good_hope` | Cape of Good Hope |
-| `gibraltar` | Strait of Gibraltar |
-| `bosphorus` | Bosporus Strait |
-| `korea_strait` | Korea Strait |
-| `dover_strait` | Dover Strait |
-| `kerch_strait` | Kerch Strait |
-| `lombok_strait` | Lombok Strait |
+| `hormuz_strait` | [Strait of Hormuz](https://www.worldmonitor.app/chokepoints/strait-of-hormuz/) |
+| `malacca_strait` | [Strait of Malacca](https://www.worldmonitor.app/chokepoints/strait-of-malacca/) |
+| `suez` | [Suez Canal / SUMED](https://www.worldmonitor.app/chokepoints/suez-canal/) |
+| `bab_el_mandeb` | [Bab el-Mandeb](https://www.worldmonitor.app/chokepoints/bab-el-mandeb/) |
+| `panama` | [Panama Canal](https://www.worldmonitor.app/chokepoints/panama-canal/) |
+| `taiwan_strait` | [Taiwan Strait](https://www.worldmonitor.app/chokepoints/taiwan-strait/) |
+| `cape_of_good_hope` | [Cape of Good Hope](https://www.worldmonitor.app/chokepoints/cape-of-good-hope/) |
+| `gibraltar` | [Strait of Gibraltar](https://www.worldmonitor.app/chokepoints/strait-of-gibraltar/) |
+| `bosphorus` | [Bosporus Strait](https://www.worldmonitor.app/chokepoints/bosporus-strait/) |
+| `korea_strait` | [Korea Strait](https://www.worldmonitor.app/chokepoints/korea-strait/) |
+| `dover_strait` | [Dover Strait](https://www.worldmonitor.app/chokepoints/dover-strait/) |
+| `kerch_strait` | [Kerch Strait](https://www.worldmonitor.app/chokepoints/kerch-strait/) |
+| `lombok_strait` | [Lombok Strait](https://www.worldmonitor.app/chokepoints/lombok-strait/) |
 
 All 13 can receive status, threat classification, warning context, AIS-disruption matching, disruption score, and war-risk tier.
 
@@ -103,7 +103,7 @@ For operational follow-through, connect this explainer to the [supply-chain scen
 
 WorldMonitor's chokepoint status combines Redis-backed transit summaries, flow estimates, navigational warnings, AIS disruption matching, and a static threat taxonomy. Upstream gaps are surfaced as unavailable data rather than silently turned into calm conditions.
 
-The model has known limits. AIS coverage can degrade near conflict zones or regions with jamming. Only the seven energy-baseline waterways have live oil/gas flow estimates today. Baseline values are used to convert observed ratios into flow estimates; they are not a promise that live observations perfectly capture every vessel.
+The model has known limits. AIS coverage can degrade near [conflict zones](/blog/posts/track-global-conflicts-in-real-time/) or regions with jamming. Only the seven energy-baseline waterways have live oil/gas flow estimates today. Baseline values are used to convert observed ratios into flow estimates; they are not a promise that live observations perfectly capture every vessel.
 
 For independently published baselines and current definitions, see the U.S. Energy Information Administration's [World Oil Transit Chokepoints analysis](https://www.eia.gov/international/content/analysis/special_topics/World_Oil_Transit_Chokepoints/).
 

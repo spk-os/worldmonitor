@@ -96,6 +96,7 @@ async function makeDeps(overrides = {}) {
       grantRedis.set(key, value);
       return true;
     },
+    rateLimit: async () => null,
     verifyGrant: async (token, _secret, now) => {
       // Use the real verifier with our test secret (ignore arg secret).
       const { verifyGrant } = await import('../api/_mcp-grant-hmac.ts');
@@ -187,13 +188,38 @@ describe('authorizeProHandler — happy path', () => {
     assert.equal(loc.searchParams.get('code'), FIXED_CODE);
   });
 
-  it('Order of Redis ops: HMAC verify → GETDEL mcp-grant → GETDEL oauth:nonce → GET oauth:client → SETEX oauth:code', async () => {
+  it('RFC 9207: redirect carries the iss captured when the flow started, not this host', async () => {
+    const grant = await makeGrantToken();
+    const { deps } = await makeDeps({
+      redisGetDel: async (key) => {
+        if (key === `oauth:nonce:${NONCE}`) return { ...BASE_NONCE_REDIS, iss: 'https://www.worldmonitor.app' };
+        if (key === `mcp-grant:${NONCE}`) return BASE_GRANT_REDIS;
+        return null;
+      },
+    });
+    const res = await authorizeProHandler(makeReq({ nonce: NONCE, grant }), deps);
+    assert.equal(res.status, 302);
+    const loc = new URL(res.headers.get('Location'));
+    assert.equal(loc.searchParams.get('iss'), 'https://www.worldmonitor.app');
+    assert.equal(loc.searchParams.get('state'), 'state_round_trip_value');
+  });
+
+  it('RFC 9207: a nonce stored before the deploy (no iss) redirects without an iss param', async () => {
+    const grant = await makeGrantToken();
+    const { deps } = await makeDeps();
+    const res = await authorizeProHandler(makeReq({ nonce: NONCE, grant }), deps);
+    assert.equal(res.status, 302);
+    assert.equal(new URL(res.headers.get('Location')).searchParams.has('iss'), false);
+  });
+
+  it('Order of Redis ops: HMAC verify → GET oauth:nonce → GETDEL mcp-grant → GETDEL oauth:nonce → GET oauth:client → SETEX oauth:code', async () => {
     const grant = await makeGrantToken();
     const { deps, ops } = await makeDeps();
     await authorizeProHandler(makeReq({ nonce: NONCE, grant }), deps);
 
     const opSummary = ops.map((o) => `${o.kind}:${o.key}`);
     assert.deepEqual(opSummary, [
+      `get:oauth:nonce:${NONCE}`,
       `getdel:mcp-grant:${NONCE}`,
       `getdel:oauth:nonce:${NONCE}`,
       `get:oauth:client:${CLIENT_ID}`,
@@ -630,6 +656,19 @@ describe('authorizeProHandler — client + redirect_uri', () => {
     });
     const res = await authorizeProHandler(makeReq({ nonce: NONCE, grant }), deps);
     assert.equal(res.status, 400);
+  });
+
+  it('a registered redirect_uri later removed from the allowlist → HTML error, no code or token', async () => {
+    const removed = 'https://old-vendor.example/callback';
+    const grant = await makeGrantToken();
+    const { deps, grantRedis, setExCalls, issueCalls } = await makeDeps();
+    grantRedis.set(`oauth:nonce:${NONCE}`, { ...BASE_NONCE_REDIS, redirect_uri: removed });
+    grantRedis.set(`oauth:client:${CLIENT_ID}`, { ...BASE_CLIENT_REDIS, redirect_uris: [removed] });
+    const res = await authorizeProHandler(makeReq({ nonce: NONCE, grant }), deps);
+    assert.equal(res.status, 400);
+    assert.match(await res.text(), /Redirect URI Mismatch/);
+    assert.deepEqual(setExCalls, []);
+    assert.deepEqual(issueCalls, []);
   });
 });
 

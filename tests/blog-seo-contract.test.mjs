@@ -5,14 +5,35 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { computeStats, validateCategoryExplainerCopy } from '../scripts/docs-stats.mjs';
+import { GLOSSARY_TERMS } from '../blog-site/src/data/glossary.ts';
+import { CHOKEPOINT_REGISTRY } from '../src/config/chokepoint-registry.ts';
+import { RESEARCH_REPORTS } from '../shared/research-reports/index.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 const blogDir = resolve(root, 'blog-site/src/content/blog');
 const postFiles = readdirSync(blogDir).filter((name) => name.endsWith('.md')).sort();
+const guidesRoot = resolve(root, 'blog-site/src/content/guides');
+const guideFiles = ['vs', 'alternatives', 'best'].flatMap((category) =>
+  readdirSync(join(guidesRoot, category))
+    .filter((name) => name.endsWith('.md'))
+    .sort()
+    .map((name) => `${category}/${name}`),
+);
 
-function parsePost(file) {
-  const source = readFileSync(join(blogDir, file), 'utf8');
+// A citation has to be checkable without taking our word for it, so neither
+// the product site nor this repository counts as an outside source.
+// Filtering worldmonitor.app alone let a github.com/koala73/worldmonitor
+// permalink satisfy the external-citation assertion below, and nine posts
+// shipped with no third-party source while this suite stayed green (#10880).
+const SELF_REPOSITORY_URL = /^https?:\/\/(?:www\.)?github\.com\/koala73\/worldmonitor(?:[/?#]|$)/i;
+
+function isSelfReference(url) {
+  return /(^|\.)worldmonitor\.app$/.test(url.hostname) || SELF_REPOSITORY_URL.test(url.href);
+}
+
+function parseMarkdownEntry(baseDir, file) {
+  const source = readFileSync(join(baseDir, file), 'utf8');
   const frontmatter = source.match(/^---\n([\s\S]*?)\n---\n/);
   assert.ok(frontmatter, `${file}: missing frontmatter`);
   const field = (name) => {
@@ -22,7 +43,12 @@ function parsePost(file) {
   return { file, source, body: source.slice(frontmatter[0].length), field };
 }
 
+function parsePost(file) {
+  return parseMarkdownEntry(blogDir, file);
+}
+
 const posts = postFiles.map(parsePost);
+const guides = guideFiles.map((file) => parseMarkdownEntry(guidesRoot, file));
 
 const RESTRICTED_VENDOR_PRICE_ALLOWLIST = new Map();
 const UNSUPPORTED_VENDOR_PRICE_SOURCE = String.raw`(?:\$\s*\d[\d,.]*(?:[KM])?\+?|\b\d[\d,.]*(?:[KM])\b\+?|multi[- ]?million|six[- ]?figures?)`;
@@ -85,6 +111,48 @@ function assertNoUnsupportedVendorPrice(post, vendor) {
 }
 
 describe('blog SEO and GEO corpus contract', () => {
+  it('connects the worked editorial examples to their country, crisis, and waterway pages', () => {
+    const expectedLinks = JSON.parse(readFileSync(join(root, 'tests/fixtures/editorial-corpus-links.json'), 'utf8'));
+    for (const [slug, targets] of Object.entries(expectedLinks)) {
+      const article = posts.find((post) => post.file === `${slug}.md`);
+      const prose = article.body.replace(/```[\s\S]*?```/g, '');
+      for (const target of targets) {
+        const href = `https://www.worldmonitor.app${target}`;
+        assert.equal(prose.split(`](${href})`).length - 1, 1, `${slug} links ${target} once outside code examples`);
+      }
+    }
+  });
+  it('links all thirteen waterways from the maritime explainer and the existing glossary entries', () => {
+    const article = posts.find((post) => post.file === 'what-is-a-maritime-chokepoint.md');
+    const routes = [
+      'strait-of-hormuz', 'strait-of-malacca', 'suez-canal', 'bab-el-mandeb',
+      'panama-canal', 'taiwan-strait', 'cape-of-good-hope', 'strait-of-gibraltar',
+      'bosporus-strait', 'korea-strait', 'dover-strait', 'kerch-strait', 'lombok-strait',
+    ];
+    for (const route of routes) {
+      const href = `https://www.worldmonitor.app/chokepoints/${route}/`;
+      assert.equal(article.body.split(`](${href})`).length - 1, 1, `maritime explainer links ${route} once`);
+    }
+    for (const slug of ['suez-canal', 'strait-of-malacca']) {
+      const term = GLOSSARY_TERMS.find((entry) => entry.slug === slug);
+      assert.equal(term.learnMore?.filter((link) => link.href === `https://www.worldmonitor.app/chokepoints/${slug}/`).length ?? 0, 1);
+    }
+  });
+  it('connects the Hormuz glossary, energy article, and methodology to existing trackers and research', () => {
+    const tracker = 'https://www.worldmonitor.app/chokepoints/strait-of-hormuz/';
+    const report = RESEARCH_REPORTS.find((entry) => entry.focusChokepointId === 'hormuz_strait');
+    assert.ok(CHOKEPOINT_REGISTRY.some((entry) => entry.id === report.focusChokepointId));
+    const term = GLOSSARY_TERMS.find((entry) => entry.slug === 'strait-of-hormuz');
+    assert.equal(term.learnMore.filter((link) => link.href === tracker).length, 1);
+    const article = posts.find((post) => post.file === 'energy-shock-monitoring-chokepoints-worldmonitor.md');
+    const reportUrl = `https://www.worldmonitor.app/research/${report.slug}/`;
+    for (const href of [tracker, reportUrl]) {
+      assert.ok(article.body.includes(`](${href})`), `article content links ${href}`);
+    }
+    assert.match(article.body, /historical.*July 2026/i);
+    const methodology = readFileSync(join(root, 'docs/methodology/chokepoints.mdx'), 'utf8');
+    assert.ok(methodology.includes(`](${tracker})`));
+  });
   it('keeps every post complete, unique, current, and answer-first', () => {
     assert.ok(posts.length >= 53, 'expected the complete published blog corpus');
     const titles = new Set();
@@ -93,13 +161,13 @@ describe('blog SEO and GEO corpus contract', () => {
 
     for (const post of posts) {
       for (const key of ['title', 'description', 'metaTitle', 'keywords', 'audience', 'heroImage', 'pubDate']) {
-        assert.ok(post.field(key), `${post.file}: missing ${key}`);
+        assert.ok(post.field(key)?.trim(), `${post.file}: missing ${key}`);
       }
       const title = post.field('title');
       const metaTitle = post.field('metaTitle');
       const description = post.field('description');
-      assert.ok(metaTitle.length >= 30 && metaTitle.length <= 65, `${post.file}: metaTitle is ${metaTitle.length} chars`);
-      assert.ok(description.length >= 110 && description.length <= 165, `${post.file}: description is ${description.length} chars`);
+      // Google truncates by display width, not a fixed character limit.
+      // Keep metadata complete and unique without cutting useful topic wording.
       assert.ok(!titles.has(title), `${post.file}: duplicate title`);
       assert.ok(!metaTitles.has(metaTitle), `${post.file}: duplicate metaTitle`);
       assert.ok(!descriptions.has(description), `${post.file}: duplicate description`);
@@ -117,7 +185,7 @@ describe('blog SEO and GEO corpus contract', () => {
 
       const offsiteLinks = [...post.body.matchAll(/\[[^\]]+\]\((https?:\/\/[^\s)]+)/g)]
         .map((match) => new URL(match[1]))
-        .filter((url) => !/(^|\.)worldmonitor\.app$/.test(url.hostname));
+        .filter((url) => !isSelfReference(url));
       assert.ok(offsiteLinks.length > 0, `${post.file}: add an authoritative external citation`);
 
       const published = new Date(post.field('pubDate'));
@@ -130,6 +198,50 @@ describe('blog SEO and GEO corpus contract', () => {
         assert.ok(level <= previousLevel + 1, `${post.file}: heading level jumps from H${previousLevel} to H${level}`);
         previousLevel = level;
       }
+    }
+  });
+
+  it('keeps every comparison and audience guide metadata complete and unique', () => {
+    assert.ok(guides.length >= 22, `expected at least 22 guides, got ${guides.length}`);
+    const guideTitles = new Set();
+    const guideMetaTitles = new Set();
+    const guideDescriptions = new Set();
+
+    for (const guide of guides) {
+      for (const key of ['title', 'description', 'metaTitle', 'keywords', 'audience', 'pubDate']) {
+        assert.ok(guide.field(key)?.trim(), `guides/${guide.file}: missing ${key}`);
+      }
+      const title = guide.field('title');
+      const metaTitle = guide.field('metaTitle');
+      const description = guide.field('description');
+      assert.ok(!guideTitles.has(title), `guides/${guide.file}: duplicate title`);
+      assert.ok(!guideMetaTitles.has(metaTitle), `guides/${guide.file}: duplicate metaTitle`);
+      assert.ok(!guideDescriptions.has(description), `guides/${guide.file}: duplicate description`);
+      guideTitles.add(title);
+      guideMetaTitles.add(metaTitle);
+      guideDescriptions.add(description);
+      assert.doesNotMatch(guide.body, /^#\s/m, `guides/${guide.file}: layout owns the sole H1`);
+    }
+
+    const guidesIndex = readFileSync(resolve(root, 'blog-site/src/pages/guides/index.astro'), 'utf8');
+    const indexTitle = guidesIndex.match(/<Base\s+title="([^"]+)"/)?.[1];
+    const indexDesc = guidesIndex.match(/<Base\s+[^>]*description="([^"]+)"/)?.[1];
+    assert.ok(indexTitle?.trim(), 'guides index must have a title');
+    assert.ok(indexDesc?.trim(), 'guides index must have a description');
+  });
+
+  it('preserves specific audiences in guide search titles', () => {
+    const audienceCases = [
+      ['best/travel-risk-tools-for-travel-managers.md', /travel managers/i],
+      ['best/global-intelligence-dashboards-for-macro-analysts.md', /macro analysts/i],
+      ['best/conflict-data-platforms-for-researchers.md', /researchers/i],
+      ['best/intelligence-apis-for-developers.md', /developers and AI agents/i],
+      ['best/risk-intelligence-platforms-for-corporate-security-teams.md', /corporate security teams/i],
+    ];
+    for (const [file, audience] of audienceCases) {
+      const guide = guides.find((entry) => entry.file === file);
+      assert.ok(guide, `missing guide ${file}`);
+      assert.match(guide.field('metaTitle'), audience, `${file}: keep the intended audience in search results`);
     }
   });
 
@@ -204,6 +316,29 @@ describe('blog SEO and GEO corpus contract', () => {
     assert.match(index, /"@type": "CollectionPage"/);
     assert.match(index, /"@type": "BreadcrumbList"/);
     assert.match(index, /"@type": "SpeakableSpecification"/);
+  });
+
+  it('keeps glossary and profile pages distinct from editorial articles', () => {
+    const glossary = readFileSync(resolve(root, 'blog-site/src/pages/glossary/[slug].astro'), 'utf8');
+    const author = readFileSync(resolve(root, 'blog-site/src/pages/authors/elie-habib.astro'), 'utf8');
+    const post = readFileSync(resolve(root, 'blog-site/src/layouts/BlogPost.astro'), 'utf8');
+    const base = readFileSync(resolve(root, 'blog-site/src/layouts/Base.astro'), 'utf8');
+
+    assert.match(glossary, /ogType="website"/);
+    assert.match(glossary, /'@type': 'DefinedTerm'/);
+    assert.match(author, /ogType="profile"/);
+    assert.match(author, /'@type': 'ProfilePage'/);
+    for (const page of [glossary, author]) {
+      assert.doesNotMatch(page, /['"]@type['"]:\s*['"](?:Article|BlogPosting|NewsArticle)['"]/);
+    }
+    assert.match(post, /ogType="article"/);
+    assert.match(post, /"@type": "BlogPosting"/);
+    for (const field of ['headline', 'datePublished', 'dateModified', 'author', 'image']) {
+      assert.ok(post.includes(`"${field}":`), `posts retain ${field}`);
+    }
+    const articleBlock = base.match(/\{resolvedOgType === 'article' && \(\s*<>([\s\S]*?)<\/>\s*\)\}/);
+    assert.ok(articleBlock, 'article metadata must be gated by the page type');
+    assert.doesNotMatch(base.replace(articleBlock[0], ''), /property="article:/);
   });
 
   // blog-site is a live JSON-LD emitter separate from the crawlable corpus: the

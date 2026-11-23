@@ -34,8 +34,7 @@ const DDOS_META_KEY = 'seed-meta:cf:radar:ddos';
 const TRAFFIC_META_KEY = 'seed-meta:cf:radar:traffic-anomalies';
 // Parsed from the seeder rather than retyped: the suite asserts these exact
 // values as EXPIRE arguments, so a copy that drifts from the implementation
-// would keep passing while testing the wrong contract. Same technique the fleet
-// guard in tests/seed-ttl-outlives-staleness-fleet.test.mjs uses.
+// would keep passing while testing the wrong contract.
 const SEEDER_SOURCE = readFileSync(new URL('../scripts/seed-internet-outages.mjs', import.meta.url), 'utf8');
 const seederTtl = (name) => {
   const match = SEEDER_SOURCE.match(new RegExp(`^const ${name} = (\\d+);`, 'm'));
@@ -70,9 +69,18 @@ async function seedFixture(entries, plan, now, redisOrigin) {
     }
     if (name === 'DEL') return Number(store.delete(key));
     if (name === 'EXPIRE') return store.has(key) ? 1 : 0;
-    if (name === 'EVAL') return 1;
+    // runSeed's lock renewal (SM-122) finds the lock held; other EVALs are
+    // the compare-and-delete release.
+    if (name === 'EVAL') return String(command[1]).includes('PEXPIRE') ? [1, ''] : 1;
     throw new Error(`unexpected Redis command ${name}`);
   };
+  // runSeed writes canonical and seed-meta through a lock-fenced EVAL (two
+  // keys: lock, target). With the lock held it is exactly this SET.
+  const unfence = (command) => (
+    command[0] === 'EVAL' && command[2] === 2 && String(command[1]).includes('PEXPIRE')
+      ? (command[8] === '' ? ['SET', command[4], command[7]] : ['SET', command[4], command[7], 'EX', command[8]])
+      : command
+  );
 
   const radar = (spec, body) => {
     if (spec === 'ok') return Response.json(body);
@@ -155,8 +163,10 @@ async function seedFixture(entries, plan, now, redisOrigin) {
           rejects(command) ? { error: 'READONLY injected failure' } : { result: apply(command) }
         )));
       }
-      if (rejects(body)) return Response.json({ error: 'READONLY injected failure' });
-      return Response.json({ result: apply(body) });
+      const command = unfence(body);
+      if (rejects(command)) return Response.json({ error: 'READONLY injected failure' });
+      const result = apply(command);
+      return Response.json({ result: command === body ? result : [1, ''] });
     }
 
     if (url.hostname !== 'api.cloudflare.com') throw new Error(`unexpected host ${url.hostname}`);
@@ -524,6 +534,10 @@ test('an optional slice that could not be confirmed is recorded on the success m
     JSON.parse(healthy.store.get(DDOS_KEY))._targetLocationsDegraded, undefined,
     'the diagnostic stays on seed-meta and never reaches the published payload',
   );
+  const healthyEntry = classifyCompanion('ddosAttacks', DDOS_KEY, DDOS_META_KEY, healthy.store);
+  const degradedEntry = classifyCompanion('ddosAttacks', DDOS_KEY, DDOS_META_KEY, degraded.store);
+  assert.equal(healthyEntry.status, 'OK');
+  assert.deepEqual(degradedEntry, { ...healthyEntry, targetLocationsDegraded: true });
 });
 
 test('runSeed retains both companion keys at their own TTLs when the fetch phase fails', () => {
@@ -546,7 +560,7 @@ test('each companion payload outlives the health gate that grades it', () => {
   // `seedAge > maxStaleMin`, so a TTL equal to the gate lets the payload vanish
   // while the meta still reads fresh — a dead seeder reports crit for ~30s
   // before settling into the truthful STALE_SEED warn. Same invariant as
-  // tests/seed-ttl-outlives-staleness-fleet.test.mjs, pinned here because these
+  // tests/seed-ttl-contract.test.mjs, pinned here because these
   // two keys are the ones the strict classification now applies to.
   for (const [name, ttlSeconds] of [['ddosAttacks', DDOS_TTL], ['trafficAnomalies', ANOMALIES_TTL]]) {
     const maxStaleSeconds = health.SEED_META[name].maxStaleMin * 60;

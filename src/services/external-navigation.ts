@@ -31,6 +31,7 @@
 
 import { enqueueSentryCall } from '@/bootstrap/sentry-defer';
 import { isDesktopRuntime } from './desktop-runtime';
+import { needsDesktopCheckoutHandoff, withDesktopCheckoutHandoff } from './desktop-checkout-handoff';
 import { invokeTauri } from './tauri-bridge';
 
 /**
@@ -206,6 +207,8 @@ export interface OpenExternalUrlOptions {
    * and can surface it themselves.
    */
   sameTabFallback?: boolean;
+  /** Set false for desktop flows that must run in the OS browser, such as hosted checkout. */
+  desktopPopupFallback?: boolean;
 }
 
 export async function openExternalUrl(
@@ -213,7 +216,7 @@ export async function openExternalUrl(
   preopened?: Window | null,
   options?: OpenExternalUrlOptions,
 ): Promise<ExternalNavOutcome> {
-  const targetUrl = typeof url === 'string' ? url : url.toString();
+  let targetUrl = typeof url === 'string' ? url : url.toString();
   if (!isOpenableExternalUrl(targetUrl)) {
     reportOpenFailure(targetUrl, 'rejected-scheme');
     closeWindowQuietly(preopened);
@@ -225,6 +228,7 @@ export async function openExternalUrl(
     // reserved before it knew the runtime, so the OS browser doesn't come
     // forward over an orphaned blank WebView window.
     closeWindowQuietly(preopened);
+    if (needsDesktopCheckoutHandoff(targetUrl)) targetUrl = await withDesktopCheckoutHandoff(targetUrl);
     try {
       await invokeOpenUrlBounded(targetUrl);
       return 'native';
@@ -243,6 +247,7 @@ export async function openExternalUrl(
       // `window.open` inside Tauri reproduces the very bug this module exists
       // to fix, and a silent reproduction is unfindable.
       reportOpenFailure(targetUrl, 'native-open-failed');
+      if (options?.desktopPopupFallback === false) return 'failed';
       return openWindowWithHandle(targetUrl) ? 'popup' : 'failed';
     }
   }

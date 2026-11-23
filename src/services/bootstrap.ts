@@ -1,5 +1,6 @@
 import { getPersistentCache, setPersistentCache } from '@/services/persistent-cache';
 import { isDesktopRuntime, toApiUrl } from '@/services/runtime';
+import { adoptPrimedBootstrapTier, primedBootstrapTierBudgetUsedMs, resetPrimedBootstrapTierForTests } from '@/services/bootstrap-prefetch';
 import {
   buildBootstrapTransferRumSample,
   readBootstrapEncodedBodySize,
@@ -46,10 +47,8 @@ const EMPTY_TIER_STATE: BootstrapTierHydrationState = { source: 'none', updatedA
  * longer budgets for different network and dependency-loading constraints.
  * Do not move these without RUM / Sentry evidence.
  *
- * `web.fast` is ALSO hardcoded, deliberately un-imported, as
- * WEB_FAST_TIER_DEADLINE_MS in e2e/bootstrap-hydration-request-budget.spec.ts,
- * whose abort fixture delays the tier past it. That copy is a tripwire: change
- * this number and that spec must be re-examined, not silently followed.
+ * The exact web budgets are pinned by tests/bootstrap-payload-budget.test.mjs;
+ * the browser abort fixture withholds headers until the application aborts.
  */
 export const BOOTSTRAP_TIER_TIMEOUT_MS = {
   web: { fast: 1_200, slow: 3_000 },
@@ -300,7 +299,7 @@ async function fetchTier(
   signal: AbortSignal,
   shouldCommit: CommitGuard = () => true,
 ): Promise<BootstrapTierHydrationState> {
-  const requestStartedAt = performance.now();
+  let requestStartedAt = performance.now();
   const requestUrl = toApiUrl(`/api/bootstrap?tier=${tier}&public=1`);
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     const cached = await readCachedTier(tier, true); // age gate skipped: any snapshot beats blank offline
@@ -343,7 +342,18 @@ async function fetchTier(
     // the omit here — or let the wm-session interceptor's `?? 'include'` default
     // apply by taking this call out of isCredentiallessPublicDataRequest's exact
     // shape — and hydration fails as an opaque console CORS error, not a test.
-    const resp = await fetch(requestUrl, { signal, credentials: 'omit' });
+    // The dashboard entry may already have started the fast tier
+    // (bootstrap-prefetch.ts) before this chunk loaded.
+    const primed = tier === 'fast' ? adoptPrimedBootstrapTier(requestUrl, signal) : null;
+    if (primed) requestStartedAt = primed.startedAt;
+    const resp = primed
+      ? await primed.response.catch((error: unknown) => {
+        // A network failure before App loaded gets one direct attempt within
+        // the same budget; an abort is the budget itself and propagates.
+        if (isAbortFailure(error, signal)) throw error;
+        return fetch(requestUrl, { signal, credentials: 'omit' });
+      })
+      : await fetch(requestUrl, { signal, credentials: 'omit' });
     if (!resp.ok) {
       failedOutcome = 'http-error';
     } else {
@@ -471,6 +481,14 @@ function scheduleAfterNextPaint(fn: () => void): () => void {
   };
 }
 
+function shouldAbortSlowTierOnTimeout(): boolean {
+  try {
+    return import.meta.env.VITE_E2E !== '1';
+  } catch {
+    return true;
+  }
+}
+
 function scheduleSlowTierFetch(generation: number, onSlowSettled?: () => void): Promise<void> {
   const desktop = isDesktopRuntime();
   const isCurrentGeneration = (): boolean => generation === bootstrapGeneration;
@@ -484,10 +502,13 @@ function scheduleSlowTierFetch(generation: number, onSlowSettled?: () => void): 
 
       const slowCtrl = new AbortController();
       activeSlowCtrl = slowCtrl;
-      const slowTimeout = setTimeout(
-        () => slowCtrl.abort(),
-        desktop ? BOOTSTRAP_TIER_TIMEOUT_MS.desktop.slow : BOOTSTRAP_TIER_TIMEOUT_MS.web.slow,
-      );
+      const abortSlowTier = shouldAbortSlowTierOnTimeout();
+      const slowTimeout = abortSlowTier
+        ? setTimeout(
+          () => slowCtrl.abort(),
+          desktop ? BOOTSTRAP_TIER_TIMEOUT_MS.desktop.slow : BOOTSTRAP_TIER_TIMEOUT_MS.web.slow,
+        )
+        : null;
 
       void fetchTier('slow', slowCtrl.signal, isCurrentGeneration)
         .then((slowState) => {
@@ -501,7 +522,7 @@ function scheduleSlowTierFetch(generation: number, onSlowSettled?: () => void): 
           // Background failure: leave the slow keys un-hydrated; consumers refetch on demand.
         })
         .finally(() => {
-          clearTimeout(slowTimeout);
+          if (slowTimeout !== null) clearTimeout(slowTimeout);
           if (activeSlowCtrl === slowCtrl) activeSlowCtrl = null;
           if (isCurrentGeneration()) onSlowSettled?.();
           resolve();
@@ -615,9 +636,11 @@ export async function fetchBootstrapData(onSlowSettled?: () => void): Promise<vo
   // - 3.0 s is a conservative bump to avoid that cascade. Further tuning should be driven by RUM / Sentry
   //   data once available; do not move this without evidence.
   // - Desktop budgets (5 s / 8 s) are unchanged — different network and dependency-loading constraints.
+  // A request primed by the entry script has already spent part of the budget.
+  const fastBudgetMs = desktop ? BOOTSTRAP_TIER_TIMEOUT_MS.desktop.fast : BOOTSTRAP_TIER_TIMEOUT_MS.web.fast;
   const fastTimeout = setTimeout(
     () => fastCtrl.abort(),
-    desktop ? BOOTSTRAP_TIER_TIMEOUT_MS.desktop.fast : BOOTSTRAP_TIER_TIMEOUT_MS.web.fast,
+    Math.max(0, fastBudgetMs - primedBootstrapTierBudgetUsedMs()),
   );
   try {
     try {
@@ -647,6 +670,7 @@ export async function fetchBootstrapData(onSlowSettled?: () => void): Promise<vo
 
 export const __testing__ = {
   resetBootstrapForTests(): void {
+    resetPrimedBootstrapTierForTests();
     cancelBootstrapSlowTier();
     hydrationCache.clear();
     bootstrapTransferRumTier = null;

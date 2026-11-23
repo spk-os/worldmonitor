@@ -12,6 +12,9 @@ import {
   DEFAULT_MAP_LAYERS,
   VARIANT_DEFAULTS,
   getEffectivePanelConfig,
+  FREE_MAX_PANELS,
+  countFreePanelCapUsage,
+  restoreProGatedPanels,
 } from '../src/config/panels.ts';
 import {
   LAYER_REGISTRY,
@@ -335,7 +338,7 @@ async function loadEventHandlerManager(): Promise<EventHandlerManagerCtor> {
   const urlStateModule = JSON.stringify(fileURLToPath(new URL('../src/utils/urlState.ts', import.meta.url)));
   const stubs = new Map<string, string>([
     ['@/utils', `
-      export { urlHasAsyncFlyTo } from ${urlStateModule};
+      export { urlHasAsyncFlyTo, withMapCentreOf, withUrlFragment, withoutVariantScopedUrlState } from ${urlStateModule};
       export function buildMapUrl(baseUrl, state) {
         const url = new URL(baseUrl);
         if (state.center) {
@@ -447,13 +450,15 @@ async function loadEventHandlerManager(): Promise<EventHandlerManagerCtor> {
       export function trackMissionPickerShown(...args) { push('trackMissionPickerShown', args); }
       export function trackMissionSelected(...args) { push('trackMissionSelected', args); }
       export function trackVariantSwitch(...args) { push('trackVariantSwitch', args); }
+      export function trackDashboardFirstInteraction(...args) { push('trackDashboardFirstInteraction', args); }
+      export function replayPendingDashboardFirstInteraction() {}
       export function trackThemeChanged(...args) { push('trackThemeChanged', args); }
       export function trackMapViewChange(...args) { push('trackMapViewChange', args); }
       export function trackMapLayerToggle(...args) { push('trackMapLayerToggle', args); }
       export function trackPanelToggled(...args) { push('trackPanelToggled', args); }
       export function trackDownloadClicked(...args) { push('trackDownloadClicked', args); }
       export function trackGateHit(...args) { push('trackGateHit', args); }
-      export function trackPanelResized(...args) { push('trackPanelResized', args); }
+      export function trackLayoutCustomized(...args) { push('trackLayoutCustomized', args); }
     `],
     ['@/services', `
       export async function saveSnapshot() {}
@@ -471,7 +476,8 @@ async function loadEventHandlerManager(): Promise<EventHandlerManagerCtor> {
     `],
     ['@/services/data-freshness', `
       export const dataFreshness = {
-        setEnabled(source, enabled) {
+        setEnabled() {},
+        setMapLayerEnabled(source, enabled) {
           globalThis.__missionFreshness = globalThis.__missionFreshness || [];
           globalThis.__missionFreshness.push([source, enabled]);
         },
@@ -482,7 +488,7 @@ async function loadEventHandlerManager(): Promise<EventHandlerManagerCtor> {
     ['@/services/panel-gating', 'export const PanelGateReason = { NONE: "none", ANONYMOUS: "anonymous", FREE_TIER: "free_tier", PAYMENT_ON_HOLD: "payment_on_hold", RENEWAL_PENDING: "renewal_pending", RENEWAL_FAILED: "renewal_failed", LAPSED: "lapsed" }; export function hasPremiumAccess(){ return globalThis.__missionHasPremium === true; } export function resolveGateAction(){ return () => {}; }'],
     ['@/services/mcp-store', 'export function deleteMcpPanel(){} export function getMcpPanel(){ return null; } export function saveMcpPanel(){}'],
     ['@/services/runtime', 'export function isDesktopRuntime(){ return false; }'],
-    ['@/services/tauri-bridge', 'export async function invokeTauri(){ return null; }'],
+    ['@/services/tauri-bridge', 'export async function invokeTauri(){ return null; } export function hasTauriInvokeBridge(){ return false; }'],
     ['@/services/gps-interference', 'export function getCachedGpsInterference(){ return null; }'],
     ['@/services/ml-worker', 'export const mlWorker = {};'],
     ['@/services/auth-state', 'export function getAuthState(){ return { user: { role: "pro" } }; } export function subscribeAuthState(){ return () => {}; }'],
@@ -653,6 +659,7 @@ describe('mission preset definitions', () => {
         'good-news-explorer',
         'nq-day-trader',
         'country-watcher',
+        'protective-travel',
       ],
     );
   });
@@ -725,7 +732,9 @@ describe('applyMissionPresetToState', () => {
     assert.ok(financeIds.includes('nq-day-trader'));
     for (const variant of VARIANTS.filter((item) => item !== 'finance')) {
       const ids = getMissionPresetsForVariant(variant).map((preset) => preset.id);
-      assert.equal(ids.length, 8, `${variant} should keep the eight shared missions`);
+      // Protective Travel is offered on the full variant only (#10453).
+      const expected = variant === 'full' ? 9 : 8;
+      assert.equal(ids.length, expected, `${variant} should keep the eight shared missions${variant === 'full' ? ' plus Protective Travel' : ''}`);
       assert.ok(!ids.includes('nq-day-trader'), `${variant} must not offer NQ Day Trader`);
     }
 
@@ -1074,6 +1083,8 @@ type MissionTestCallbacks = {
   mountLiveNewsCalls: number;
   waitForAisCalls: number;
   applyPanelSettingsCalls: number;
+  focusPrompts: number;
+  focusGates: number;
 };
 
 type MissionHarness = {
@@ -1166,6 +1177,9 @@ function createMissionHarness(options: {
   storage?: MemoryStorage;
   map?: ReturnType<typeof makeMapSpy>;
   freeTierFallback?: boolean;
+  /** The account may set a focus (Pro Business, API Business, Enterprise). */
+  focusAllowed?: boolean;
+  onApplyPanels?: (settings: Record<string, PanelConfig>) => void;
 } = {}): MissionHarness {
   const storage = options.storage ?? new MemoryStorage();
   defineLocalStorage(storage);
@@ -1184,6 +1198,8 @@ function createMissionHarness(options: {
     mountLiveNewsCalls: 0,
     waitForAisCalls: 0,
     applyPanelSettingsCalls: 0,
+    focusPrompts: 0,
+    focusGates: 0,
   };
   const unifiedSettings = {
     refreshes: 0,
@@ -1243,6 +1259,7 @@ function createMissionHarness(options: {
     initialLoadComplete: true,
     resolvedLocation: 'global',
     activeChokepoint: null,
+    pendingCountryBrief: null,
     initialUrlState: null,
     PANEL_ORDER_KEY: 'panel-order',
     PANEL_SPANS_KEY: 'panel-spans',
@@ -1256,7 +1273,10 @@ function createMissionHarness(options: {
     loadDataForLayer: (layer: string) => callbacks.loadDataForLayer.push(layer),
     waitForAisData: () => { callbacks.waitForAisCalls += 1; },
     syncDataFreshnessWithLayers: () => { callbacks.syncDataFreshnessCalls += 1; },
-    applyPanelSettings: () => { callbacks.applyPanelSettingsCalls += 1; },
+    applyPanelSettings: () => {
+      callbacks.applyPanelSettingsCalls += 1;
+      options.onApplyPanels?.(ctx.panelSettings);
+    },
     applySavedPanelOrder: (panelOrder?: string[]) => {
       callbacks.appliedOrderArgs.push(panelOrder);
       callbacks.appliedOrders.push([...(panelOrder ?? [])]);
@@ -1264,6 +1284,9 @@ function createMissionHarness(options: {
     stopLayerActivity: (layer: keyof MapLayers) => callbacks.stopLayerActivity.push(String(layer)),
     mountLiveNewsIfReady: () => { callbacks.mountLiveNewsCalls += 1; },
     isFreeTierFallbackActive: () => options.freeTierFallback === true,
+    canUseFocus: () => options.focusAllowed === true,
+    promptForFocus: () => { callbacks.focusPrompts += 1; },
+    showFocusGate: () => { callbacks.focusGates += 1; },
   });
 
   return { ctx, callbacks, manager: manager as MissionHarness['manager'], storage };
@@ -1314,6 +1337,43 @@ describe('mission preset shell integration', () => {
       [{ id: 'mobileMenuMission', mobile: true }],
       'mobile WebMCP opens should use the menu trigger and mobile popover mode',
     );
+  });
+
+  it('defines protective-travel on the full variant, behind the focus entitlement, asking for countries', () => {
+    const preset = MISSION_PRESETS.find((p) => p.id === 'protective-travel');
+    assert.ok(preset, 'protective-travel preset missing');
+    assert.deepEqual(preset!.variants, ['full']);
+    assert.equal(preset!.requiresFocus, true);
+    assert.equal(preset!.asksForCountries, true);
+    // The issue's list: map, live news, advisories, unrest, weather and natural
+    // hazards, aviation, health, internet outages, webcams, instability,
+    // keyword monitors. Unrest, weather and hazards have no panel; they are layers.
+    for (const key of [
+      'map', 'live-news', 'security-advisories', 'airline-intel', 'disease-outbreaks',
+      'internet-disruptions', 'live-webcams', 'cii', 'monitors',
+    ]) {
+      assert.ok(preset!.panels.includes(key), `protective-travel is missing panel ${key}`);
+    }
+    for (const layer of ['protests', 'weather', 'natural', 'flights', 'outages'] as const) {
+      assert.ok(preset!.layers.includes(layer), `protective-travel is missing layer ${layer}`);
+    }
+    for (const key of preset!.panels) {
+      if (key !== 'map') assert.ok(key in ALL_PANELS, `protective-travel panel '${key}' not in ALL_PANELS`);
+    }
+  });
+
+  it('asks Country Watcher users for countries but does not gate it', () => {
+    const preset = MISSION_PRESETS.find((p) => p.id === 'country-watcher');
+    assert.equal(preset!.asksForCountries, true);
+    assert.notEqual(preset!.requiresFocus, true, 'Country Watcher stays available to every plan');
+  });
+
+  it('offers no other preset a country prompt or a focus gate', () => {
+    for (const preset of MISSION_PRESETS) {
+      if (preset.id === 'country-watcher' || preset.id === 'protective-travel') continue;
+      assert.notEqual(preset.asksForCountries, true, `${preset.id} must not ask for countries`);
+      assert.notEqual(preset.requiresFocus, true, `${preset.id} must not require the focus entitlement`);
+    }
   });
 
   it('defines country-watcher with the verified panel keys and no variant gate', () => {
@@ -1425,6 +1485,63 @@ describe('mission preset shell integration', () => {
     assert.ok(callbacks.loadDataForLayer.includes('tradeRoutes'));
     assert.equal(callbacks.loadDataForLayer.includes('resilienceScore'), false);
     assert.equal(callbacks.stopLayerActivity.includes('resilienceScore'), false);
+  });
+
+  for (const action of ['applyMissionPreset', 'applyMissionPresetForWebMcp', 'resetMissionPreset'] as const) {
+    for (const access of [
+      { label: 'settled free', premium: false, tierResolved: true, fallback: false, capped: true },
+      { label: 'pending', premium: false, tierResolved: false, fallback: false, capped: false },
+      { label: 'fallback free', premium: false, tierResolved: false, fallback: true, capped: true },
+      { label: 'Pro', premium: true, tierResolved: true, fallback: false, capped: false },
+      { label: 'Pro during fallback', premium: true, tierResolved: false, fallback: true, capped: false },
+    ]) {
+      it(`${action} commits the correct panel limit for ${access.label}`, () => {
+        setMissionAccess(access);
+        let rendered: Record<string, PanelConfig> | undefined;
+        const { ctx, manager } = createMissionHarness({
+          freeTierFallback: access.fallback,
+          onApplyPanels: (settings) => {
+            rendered = structuredClone(settings);
+            assert.deepEqual(readJsonStorage('worldmonitor-panels'), settings,
+              'the same selection must be persisted before rendering');
+          },
+        });
+        // Retained MCP panels count toward the cap and can overflow a small mission.
+        for (let i = 0; i < FREE_MAX_PANELS; i++) {
+          ctx.panelSettings[`mcp-feed-${i}`] = { name: `Feed ${i}`, enabled: true, priority: 99 };
+        }
+        const candidate = action === 'resetMissionPreset'
+          ? resetMissionPresetState(ctx.panelSettings).panelSettings
+          : applyMissionPresetToState('crisis-desk', ctx.panelSettings).panelSettings;
+        assert.ok(countFreePanelCapUsage(candidate) > FREE_MAX_PANELS);
+        manager[action]('crisis-desk');
+        assert.deepEqual(rendered, ctx.panelSettings);
+        assert.equal(ctx.panelSettings.map?.enabled, true);
+        if (access.capped) {
+          assert.equal(countFreePanelCapUsage(ctx.panelSettings), FREE_MAX_PANELS);
+          assert.equal(ctx.panelSettings['cw-market-note']?.enabled, false);
+          assert.equal(ctx.panelSettings['cw-market-note']?.proGated, true);
+          assert.deepEqual(enabledPanelKeys(restoreProGatedPanels(ctx.panelSettings)), enabledPanelKeys(candidate),
+            'an upgrade can restore the panels disabled by this gate');
+        } else {
+          assert.deepEqual(ctx.panelSettings, candidate, 'Pro and pending layouts keep the exact mission selection');
+        }
+      });
+    }
+  }
+
+  it('caps the live reset even when storage writes fail', () => {
+    setMissionAccess({ premium: false, tierResolved: true });
+    const storage = new MemoryStorage();
+    storage.throwOnSet = true;
+    let renderedCount = -1;
+    const { ctx, manager } = createMissionHarness({
+      storage,
+      onApplyPanels: (settings) => { renderedCount = countFreePanelCapUsage(settings); },
+    });
+    manager.resetMissionPreset();
+    assert.equal(countFreePanelCapUsage(ctx.panelSettings), FREE_MAX_PANELS);
+    assert.equal(renderedCount, FREE_MAX_PANELS);
   });
 
   it('sanitizes locked mission layers only for settled free users or the bounded fallback', () => {
@@ -1550,5 +1667,68 @@ describe('mission preset shell integration', () => {
     assert.deepEqual(readJsonStorage<string[]>('panel-order'), priorOrder);
     assert.deepEqual(readJsonStorage<string[]>('panel-order-bottom-set'), priorBottom);
     await waitForMissionTimers();
+  });
+});
+
+describe('mission presets that ask for countries (#10453)', () => {
+  it('opens the focus editor after Country Watcher is applied, for a plan that can set a focus', async () => {
+    const { manager, callbacks } = createMissionHarness({ focusAllowed: true });
+    manager.applyMissionPreset('country-watcher');
+    await waitForMissionTimers();
+    assert.equal(loadStoredMissionPreset()?.id, 'country-watcher');
+    assert.equal(callbacks.focusPrompts, 1);
+    assert.equal(callbacks.focusGates, 0);
+  });
+
+  it('applies Country Watcher without a prompt or a gate for a plan that cannot set a focus', async () => {
+    const { manager, callbacks } = createMissionHarness({ focusAllowed: false });
+    manager.applyMissionPreset('country-watcher');
+    await waitForMissionTimers();
+    assert.equal(loadStoredMissionPreset()?.id, 'country-watcher');
+    assert.equal(callbacks.focusPrompts, 0);
+    assert.equal(callbacks.focusGates, 0);
+  });
+
+  it('applies Protective Travel and asks for the countries for an entitled plan', async () => {
+    const { manager, callbacks } = createMissionHarness({ focusAllowed: true });
+    manager.applyMissionPreset('protective-travel');
+    await waitForMissionTimers();
+    assert.equal(loadStoredMissionPreset()?.id, 'protective-travel');
+    assert.equal(callbacks.focusPrompts, 1);
+    assert.equal(callbacks.focusGates, 0);
+  });
+
+  it('does not apply Protective Travel for a plan without the entitlement, and shows the gate', async () => {
+    const { manager, callbacks, ctx } = createMissionHarness({ focusAllowed: false });
+    const before = structuredClone(ctx.panelSettings);
+    manager.applyMissionPreset('protective-travel');
+    await waitForMissionTimers();
+    assert.equal(loadStoredMissionPreset(), null);
+    assert.deepEqual(ctx.panelSettings, before, 'a refused preset must not touch the layout');
+    assert.equal(callbacks.applyPanelSettingsCalls, 0);
+    assert.equal(callbacks.focusPrompts, 0);
+    assert.equal(callbacks.focusGates, 1);
+  });
+
+  it('never opens a dialog when an agent applies a preset, and still refuses an unentitled travel preset', async () => {
+    const entitled = createMissionHarness({ focusAllowed: true });
+    entitled.manager.applyMissionPreset('protective-travel', 'agent');
+    await waitForMissionTimers();
+    assert.equal(loadStoredMissionPreset()?.id, 'protective-travel');
+    assert.equal(entitled.callbacks.focusPrompts, 0);
+
+    const unentitled = createMissionHarness({ focusAllowed: false });
+    unentitled.manager.applyMissionPreset('protective-travel', 'agent');
+    await waitForMissionTimers();
+    assert.equal(loadStoredMissionPreset(), null);
+    assert.equal(unentitled.callbacks.focusGates, 1);
+  });
+
+  it('leaves presets that do not ask for countries alone', async () => {
+    const { manager, callbacks } = createMissionHarness({ focusAllowed: true });
+    manager.applyMissionPreset('supply-chain-risk');
+    await waitForMissionTimers();
+    assert.equal(callbacks.focusPrompts, 0);
+    assert.equal(callbacks.focusGates, 0);
   });
 });

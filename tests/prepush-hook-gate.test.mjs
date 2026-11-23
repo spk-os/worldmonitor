@@ -109,7 +109,7 @@ function makeFixture({
   // node_modules/ is gitignored above so this stays invisible to `dirty`.
   writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}\n');
   copyFileSync(HOOK, join(root, '.husky', 'pre-push'));
-  for (const script of ['prepush-admission.mjs', 'prepush-attest.sh', 'prepush-changed-tests.sh', 'prepush-identity-gate.sh']) {
+  for (const script of ['prepush-admission.mjs', 'prepush-attest.sh', 'prepush-changed-tests.sh', 'prepush-identity-gate.sh', 'prepush-unrelated-history-gate.sh']) {
     copyFileSync(join(REPO_ROOT, 'scripts', script), join(root, 'scripts', script));
   }
   copyFileSync(
@@ -260,6 +260,7 @@ function pushWithPoisonedSharedHooksPath() {
     'prepush-attest.sh',
     'prepush-changed-tests.sh',
     'prepush-identity-gate.sh',
+    'prepush-unrelated-history-gate.sh',
   ]) {
     copyFileSync(join(REPO_ROOT, 'scripts', script), join(main, 'scripts', script));
   }
@@ -351,6 +352,31 @@ describe('a poisoned shared hooksPath self-heals at push time (#6104)', () => {
     assert.equal(result.remoteHead, result.localHead);
     assert.match(result.output, /repairing shared hooksPath/);
     assert.doesNotMatch(result.output, /FOREIGN HOOK BODY RAN/);
+  });
+});
+
+describe('workflow documentation contracts before push', () => {
+  for (const path of ['.github/workflows/new-sdk.yml', '.github/workflows/new-sdk.yaml', 'ARCHITECTURE.md', 'scripts/docs-stats.mjs']) {
+    test(`checks documentation contracts when ${path} changes`, () => {
+      const fixture = makeFixture({ branchFiles: { [path]: 'changed\n' } });
+      const result = fixture.run();
+      assert.equal(result.status, 0, result.stdout);
+      assert.match(result.invocations, /== npm\n>run\n>docs:check\n/);
+    });
+  }
+
+  test('a failed documentation contract blocks the push and does not attest the tree', () => {
+    const fixture = makeFixture({ branchFiles: { '.github/workflows/new-sdk.yml': 'changed\n' } });
+    const result = fixture.run({ WM_PREPUSH_STUB_FAIL: 'npm run docs:check' });
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(fixture.cached(), null);
+  });
+
+  test('does not add the documentation check to unrelated SDK edits', () => {
+    const fixture = makeFixture({ branchFiles: { 'sdk/rust/src/lib.rs': 'changed\n' } });
+    const result = fixture.run();
+    assert.equal(result.status, 0, result.stdout);
+    assert.doesNotMatch(result.invocations, />docs:check\n/);
   });
 });
 

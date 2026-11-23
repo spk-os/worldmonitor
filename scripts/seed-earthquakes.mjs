@@ -7,7 +7,9 @@
 //   - startCommand: node seed-earthquakes.mjs
 //   - Cron schedule: "*/5 * * * *" (every 5min UTC)
 
-import { loadEnvFile, CHROME_UA, httpRetryError, readSeedSnapshot, runSeed, writeExtraKey } from './_seed-utils.mjs';
+import {
+  loadEnvFile, CHROME_UA, httpRetryError, readSeedSnapshot, resolveProxyForConnect, runSeed, writeExtraKey,
+} from './_seed-utils.mjs';
 import {
   EARTHQUAKES_MAX_CONTENT_AGE_MIN,
   EARTHQUAKE_PROVIDERS_KEY,
@@ -94,12 +96,13 @@ async function fetchUsgs(fetchFn) {
 }
 
 async function fetchEarthquakes() {
-  const cache = new Map();
   const previousSources = await readSeedSnapshot(EARTHQUAKE_PROVIDERS_KEY);
   const merged = await fetchMergedEarthquakes({
     previousSources,
     fetchUsgs: () => fetchUsgs(globalThis.fetch),
-    fetchNrcan: () => fetchNrcanAtom({ fetchFn: globalThis.fetch, cache, url: NRCAN_ATOM_URL }),
+    fetchNrcan: () => fetchNrcanAtom({
+      fetchFn: globalThis.fetch, proxyAuth: resolveProxyForConnect(), url: NRCAN_ATOM_URL,
+    }),
   });
   return {
     ...merged,

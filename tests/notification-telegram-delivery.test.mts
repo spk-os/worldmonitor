@@ -4,6 +4,8 @@ import Module, { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { DIGEST_EMAIL_MAX_HTML_BYTES } from '../scripts/lib/digest-email-html.mjs';
+import { selectDigestChannelContent } from '../scripts/lib/digest-channel-content.mjs';
 
 const require = createRequire(import.meta.url);
 const savedEnv = { ...process.env };
@@ -31,7 +33,7 @@ for (const proof of ['legacy', 'unverified', 'verified'] as const) {
     Object.assign(process.env, {
       UPSTASH_REDIS_REST_URL: 'https://upstash.test', UPSTASH_REDIS_REST_TOKEN: 'fake',
       CONVEX_URL: 'https://convex.test', CONVEX_SITE_URL: 'https://convex.test',
-      RELAY_SHARED_SECRET: 'fake', TELEGRAM_BOT_TOKEN: 'fake', AI_IMPACT_ENABLED: '0',
+      CONVEX_NOTIFICATION_RELAY_SECRET: 'fake', TELEGRAM_BOT_TOKEN: 'fake', AI_IMPACT_ENABLED: '0',
     });
     const loader = Module as unknown as { _load: (...args: any[]) => any };
     const originalLoad = loader._load;
@@ -55,12 +57,13 @@ for (const proof of ['legacy', 'unverified', 'verified'] as const) {
       if (url.includes('/SET/')) return Response.json({ result: 'OK' });
       if (url.includes('/LLEN/')) return Response.json({ result: 1 });
       if (url.includes('/LRANGE/')) return Response.json({ result: [JSON.stringify({ eventType: 'market_alert', payload: { title: 'Held alert' } })] });
-      if (url.includes('/DEL/')) return Response.json({ result: 1 });
+      if (url.includes('/DEL/') || url.includes('/LREM/')) return Response.json({ result: 1 });
       assert.equal(url, 'https://api.telegram.org/botfake/sendMessage');
       sends.push(JSON.parse(String(init?.body)));
       return Response.json({ ok: true });
     };
-    await relay.processEvent({ eventType: 'market_alert', severity: 'critical', payload: { title: 'Synthetic alert' } });
+    // A market-wide move is a global event (#10873), so it reaches this unscoped rule.
+    await relay.processEvent({ eventType: 'market_alert', severity: 'critical', payload: { title: 'Synthetic alert', assetClass: 'commodity', symbol: 'CL=F' } });
     assert.equal(reads, 1);
     assert.equal(sends.length, proof === 'verified' ? 1 : 0);
     if (sends.length) assert.equal(sends[0].chat_id, '12345');
@@ -81,6 +84,8 @@ for (const proof of ['legacy', 'unverified', 'verified'] as const) {
       'main', 'sendTelegram', 'sanitizeTelegramHtml', 'truncateTelegramHtml',
     ].map(productionFunction).join('\n') + '\nmain', {
       Date, Map, Set, Intl, AbortSignal, process: { env: {} }, console: { log() {}, warn() {} },
+      DIGEST_EMAIL_MAX_HTML_BYTES,
+      withDeliveryReports: async (deliver: () => Promise<unknown>) => deliver(),
       CONVEX_SITE_URL: 'https://convex.test', RELAY_SECRET: 'fake', DIGEST_LOOKBACK_MS: 86400000,
       TELEGRAM_BOT_TOKEN: 'fake', TELEGRAM_MAX_LEN: 4096, AI_DIGEST_ENABLED: false,
       scanAndEnqueueWatchlistStoryEvents: async () => {},
@@ -92,14 +97,16 @@ for (const proof of ['legacy', 'unverified', 'verified'] as const) {
         return Response.json({ ok: true });
       },
       parseDigestOnlyUser: () => ({ kind: 'unset' }),
+      fetchBriefOnlyUserIds: async () => [], buildBriefOnlyRules: () => [],
       composeBriefsForRun: async () => ({ briefByUser: new Map(), composeSuccess: 0, composeFailed: 0 }),
       readCooldownConfig: () => ({ invalidRaw: null, mode: 'off' }),
       getLastSentAt: async () => 0, isDue: () => true, isUserPro: async () => true,
       digestWindowStartMs: () => 0, buildDigest: async () => [{ title: 'Synthetic alert' }],
-      buildDigestDeliveryPlan: ({ rawStories }: any) => ({ formatterStories: rawStories, cooldownIterableStories: [], sourceCountByClusterId: new Map() }),
-      formatDigest: () => 'Synthetic alert', formatDigestHtml: () => '<p>Synthetic alert</p>',
-      buildChannelBodies: (text: string) => ({ text, telegramText: text }),
-      injectEmailSummary: (html: string) => html, injectBriefCta: (html: string) => html,
+      selectDigestChannelContent,
+      buildDigestDeliveryPlan: ({ rawStories }: any) => ({ formatterStories: rawStories, canonicalFormatterStories: rawStories, cooldownIterableStories: [], sourceCountByClusterId: new Map() }),
+      formatDigest: () => 'Synthetic alert',
+      renderDigestEmailHtml: () => ({ html: '<p>Synthetic alert</p>', bytes: 0, truncated: false, shownStories: 1 }),
+      buildChannelBodies: (lists: any) => ({ text: lists.plain, telegramText: lists.telegram }),
       subjectForBrief: () => 'Synthetic alert', issueSlotInTz: () => 'test-slot',
       emitCooldownShadowLog: () => {}, upstashRest: async () => 'OK',
       shouldExitOnBriefFailures: () => false,

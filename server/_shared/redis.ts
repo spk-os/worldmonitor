@@ -1,6 +1,7 @@
-import { unwrapEnvelope } from './seed-envelope';
-import { getRpcNoStoreReasonFromPayload } from './cache-contract';
-import { buildUpstreamEvent, getUsageScope, sendToAxiom } from './usage';
+import { COMPARE_AND_DELETE_SCRIPT } from '../../shared/compare-and-delete-script.cjs';
+import { unwrapEnvelope } from './seed-envelope.js';
+import { getRpcNoStoreReasonFromPayload } from './cache-contract.js';
+import { buildUpstreamEvent, getUsageScope, sendToAxiom } from './usage.js';
 
 // Default Upstash REST timeouts are tuned for production (Vercel ↔ Upstash
 // same-datacenter latency is sub-50ms, 1.5s leaves >20× headroom). They
@@ -79,7 +80,7 @@ async function readCachedJsonInternal(
 ): Promise<CacheReadResult> {
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
     try {
-      const { sidecarCacheGet } = await import('./sidecar-cache');
+      const { sidecarCacheGet } = await import('./sidecar-cache.js');
       const value = sidecarCacheGet(key);
       return value == null ? { status: 'miss' } : { status: 'hit', value };
     } catch (error) {
@@ -147,7 +148,7 @@ export function logCacheReadError(key: string, err: unknown): void {
  */
 export async function getRawJson(key: string): Promise<unknown | null> {
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
-    const { sidecarCacheGet } = await import('./sidecar-cache');
+    const { sidecarCacheGet } = await import('./sidecar-cache.js');
     return sidecarCacheGet(key);
   }
   const url = process.env.UPSTASH_REDIS_REST_URL;
@@ -173,7 +174,7 @@ export async function getRawJson(key: string): Promise<unknown | null> {
  */
 export async function getLargeRawJson(key: string, timeoutMs?: number): Promise<unknown | null> {
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
-    const { sidecarCacheGet } = await import('./sidecar-cache');
+    const { sidecarCacheGet } = await import('./sidecar-cache.js');
     return sidecarCacheGet(key);
   }
   const url = process.env.UPSTASH_REDIS_REST_URL;
@@ -208,7 +209,7 @@ export async function getLargeRawJson(key: string, timeoutMs?: number): Promise<
  */
 export async function getCachedRawString(key: string): Promise<string | null> {
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
-    const { sidecarCacheGet } = await import('./sidecar-cache');
+    const { sidecarCacheGet } = await import('./sidecar-cache.js');
     const v = sidecarCacheGet(key);
     return typeof v === 'string' ? v : null;
   }
@@ -251,7 +252,7 @@ export async function getCachedEnvelopeJson(key: string, raw = false): Promise<u
 
 export async function setCachedJson(key: string, value: unknown, ttlSeconds: number, raw = false): Promise<boolean> {
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
-    const { sidecarCacheSet } = await import('./sidecar-cache');
+    const { sidecarCacheSet } = await import('./sidecar-cache.js');
     return sidecarCacheSet(key, value, ttlSeconds);
   }
 
@@ -308,7 +309,7 @@ export async function setCachedJsonIfAbsent(
   onError?: (error: unknown) => void,
 ): Promise<boolean> {
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
-    const { sidecarCacheSetIfAbsent } = await import('./sidecar-cache');
+    const { sidecarCacheSetIfAbsent } = await import('./sidecar-cache.js');
     return sidecarCacheSetIfAbsent(key, value, ttlSeconds);
   }
 
@@ -355,7 +356,7 @@ export async function readCachedJsonList(
     : 1;
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
     try {
-      const { sidecarCacheGet } = await import('./sidecar-cache');
+      const { sidecarCacheGet } = await import('./sidecar-cache.js');
       const value = sidecarCacheGet(key);
       if (!Array.isArray(value) || value.length === 0) return { status: 'miss' };
       return { status: 'hit', value: value.slice(0, boundedLimit) };
@@ -442,7 +443,7 @@ export async function prependCachedJsonList(
 
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
     try {
-      const { sidecarCacheGet, sidecarCacheSet } = await import('./sidecar-cache');
+      const { sidecarCacheGet, sidecarCacheSet } = await import('./sidecar-cache.js');
       const existing = sidecarCacheGet(key);
       const retained = Array.isArray(existing)
         ? existing.filter((item) => JSON.stringify(item) !== encoded)
@@ -594,7 +595,7 @@ export async function getCachedJsonBatch(keys: string[], raw = false): Promise<M
 
   if (process.env.LOCAL_API_MODE === 'tauri-sidecar') {
     try {
-      const { sidecarCacheGet } = await import('./sidecar-cache');
+      const { sidecarCacheGet } = await import('./sidecar-cache.js');
       for (const key of keys) {
         const value = sidecarCacheGet(key);
         if (value != null) result.set(key, value);
@@ -781,7 +782,6 @@ export async function compareAndDeleteRedisKey(key: string, expectedValue: strin
   if (!url || !token || !expectedValue) return false;
 
   const finalKey = raw ? key : prefixKey(key);
-  const script = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
   try {
     const response = await fetch(`${url}/`, {
       method: 'POST',
@@ -789,7 +789,7 @@ export async function compareAndDeleteRedisKey(key: string, expectedValue: strin
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(['EVAL', script, '1', finalKey, expectedValue]),
+      body: JSON.stringify(['EVAL', COMPARE_AND_DELETE_SCRIPT, '1', finalKey, expectedValue]),
       signal: AbortSignal.timeout(REDIS_PIPELINE_TIMEOUT_MS),
     });
     if (!response.ok) {
@@ -856,28 +856,43 @@ export function __resetFetcherTimeoutForTests(): void {
 }
 
 /**
+ * Loader for a cache miss. `signal` aborts when the cache-layer timeout
+ * fires. A loader that ignores the argument behaves as before.
+ */
+export type CachedJsonFetcher<T extends object> = (signal: AbortSignal) => Promise<T | null>;
+
+/**
  * Race the fetcher promise against a setTimeout so the inflight slot is
  * guaranteed to settle even if the fetcher hangs forever. The timer is
- * cleared as soon as the fetcher wins so we don't leak handles or keep the
- * isolate awake unnecessarily.
+ * cleared as soon as either side settles so we don't leak handles or keep
+ * the isolate awake unnecessarily.
  *
- * Known limitation: this only times out the cache-layer wrapper — the
- * underlying fetcher promise is NOT cancelled. A truly hung upstream
- * fetcher continues running in the background until the isolate recycles
- * (~socket + small heap residue per orphan). Inflight-slot release means
- * subsequent callers re-fetch successfully, so user-facing behavior is
- * correct; only resource-cost is affected. True cancellation would require
- * threading an AbortSignal through the fetcher contract, which is a wider
- * refactor across every cached-fetch call site.
+ * The fetcher may take an AbortSignal. When the timeout fires, this aborts
+ * that signal with a CachedFetchTimeoutError so an opt-in fetcher can cancel
+ * its own upstream work. Fetchers that ignore the argument keep running until
+ * they settle. Call sites can adopt the signal over time.
  */
-function withFetcherTimeout<T>(promise: Promise<T>, key: string, timeoutMs: number, callerName: 'cachedFetchJson' | 'cachedFetchJsonWithMeta'): Promise<T> {
+function withFetcherTimeout<T>(
+  fetcher: (signal: AbortSignal) => Promise<T>,
+  key: string,
+  timeoutMs: number,
+  callerName: 'cachedFetchJson' | 'cachedFetchJsonWithMeta',
+): Promise<T> {
+  const controller = new AbortController();
+  // Start the fetcher before the timer. A synchronous throw must leave no
+  // timer behind, matching the previous call-site order.
+  const fetcherPromise = fetcher(controller.signal);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new CachedFetchTimeoutError(`${callerName} timeout after ${timeoutMs}ms for "${key}"`));
+      const error = new CachedFetchTimeoutError(`${callerName} timeout after ${timeoutMs}ms for "${key}"`);
+      // Settle the race before aborting. An abort listener that settles the
+      // fetcher must not replace the cache-layer timeout error.
+      reject(error);
+      controller.abort(error);
     }, timeoutMs);
   });
-  return Promise.race([promise, timeout]).finally(() => {
+  return Promise.race([fetcherPromise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
 }
@@ -922,7 +937,7 @@ export interface CachedFetchOpts {
 export async function cachedFetchJson<T extends object>(
   key: string,
   ttlSeconds: number,
-  fetcher: () => Promise<T | null>,
+  fetcher: CachedJsonFetcher<T>,
   negativeTtlSeconds = 120,
   opts?: CachedFetchOpts,
 ): Promise<T | null> {
@@ -979,7 +994,7 @@ export interface UsageHook {
  * path (issue #3381). Pass-through for callers that don't care about
  * telemetry — backwards-compatible.
  *
- * If `opts.shouldFetch` returns false after all cache and in-flight checks,
+ * If `opts.shouldFetch` resolves false after all cache and in-flight checks,
  * the fetcher is skipped without writing a negative sentinel. Use this for
  * caller-local availability gates whose result must not poison a shared key.
  * `opts.cacheFailures: false` similarly makes nulls, no-store payloads, and
@@ -994,7 +1009,7 @@ export interface UsageHook {
  */
 type CachedFetchWithMetaOpts<T extends object = object> = CachedFetchOpts & {
   usage?: UsageHook;
-  shouldFetch?: () => boolean;
+  shouldFetch?: () => boolean | Promise<boolean>;
   cacheFailures?: boolean;
   cachePositiveResult?: boolean;
   onPositiveResult?: (result: T) => Promise<void>;
@@ -1005,7 +1020,7 @@ type CachedFetchWithMetaOpts<T extends object = object> = CachedFetchOpts & {
 export async function cachedFetchJsonWithMeta<T extends object>(
   key: string,
   ttlSeconds: number,
-  fetcher: () => Promise<T | null>,
+  fetcher: CachedJsonFetcher<T>,
   negativeTtlSeconds = 120,
   opts?: CachedFetchWithMetaOpts<T>,
 ): Promise<{ data: T | null; source: 'cache' | 'fresh' | 'skipped'; leader: boolean }> {
@@ -1023,7 +1038,7 @@ export async function cachedFetchJsonWithMeta<T extends object>(
 async function cachedFetchJsonCore<T extends object>(
   key: string,
   ttlSeconds: number,
-  fetcher: () => Promise<T | null>,
+  fetcher: CachedJsonFetcher<T>,
   negativeTtlSeconds: number,
   opts: CachedFetchWithMetaOpts<T> | undefined,
   callerName: 'cachedFetchJson' | 'cachedFetchJsonWithMeta',
@@ -1045,24 +1060,35 @@ async function cachedFetchJsonCore<T extends object>(
   }
 
   const inflightKey = opts?.inflightKey ?? key;
+  const shouldFetch = opts?.shouldFetch;
+  let admissionChecked = shouldFetch == null;
   while (true) {
     const existing = inflight.get(inflightKey);
-    if (!existing) break;
-    try {
-      const data = (await existing) as T | null;
-      return { data, source: 'fresh', leader: false };
-    } catch (error) {
-      if (!opts?.isCallerLocalError?.(error)) throw error;
-      // The leader's promise removes itself from `inflight` before its
-      // rejection reaches followers. Loop so one follower becomes the next
-      // leader and the rest coalesce behind that request's own admission. If
-      // several caller-local leaders fail in sequence, each waiter keeps its
-      // own outcome instead of inheriting the last failed principal's error.
+    if (existing) {
+      try {
+        const data = (await existing) as T | null;
+        return { data, source: 'fresh', leader: false };
+      } catch (error) {
+        if (!opts?.isCallerLocalError?.(error)) throw error;
+        // The leader's promise removes itself from `inflight` before its
+        // rejection reaches followers. Loop so one follower becomes the next
+        // leader and the rest coalesce behind that request's own admission. If
+        // several caller-local leaders fail in sequence, each waiter keeps its
+        // own outcome instead of inheriting the last failed principal's error.
+        continue;
+      }
     }
-  }
 
-  if (opts?.shouldFetch && !opts.shouldFetch()) {
-    return { data: null, source: 'skipped', leader: false };
+    if (!admissionChecked) {
+      admissionChecked = true;
+      if (!(await shouldFetch!())) return { data: null, source: 'skipped', leader: false };
+      // Async admission yields before a leader is registered. Recheck the
+      // per-key promise so simultaneous admitted callers still share one
+      // upstream request.
+      continue;
+    }
+
+    break;
   }
 
   const fetchT0 = Date.now();
@@ -1070,7 +1096,7 @@ async function cachedFetchJsonCore<T extends object>(
   let cacheStatus: 'miss' | 'neg-sentinel' = 'miss';
 
   const timeoutMs = opts?.timeoutMs ?? fetcherTimeoutDefaultMs;
-  const promise = withFetcherTimeout(fetcher(), key, timeoutMs, callerName)
+  const promise = withFetcherTimeout(fetcher, key, timeoutMs, callerName)
     .then(async (result) => {
       // Only count an upstream call as a 200 when it actually returned data.
       // A null result triggers the neg-sentinel branch below — these are
@@ -1178,33 +1204,47 @@ function emitUpstreamFromHook(usage: UsageHook | undefined, status: number, dura
   }
 }
 
-export async function geoSearchByBox(key: string, lon: number, lat: number, widthKm: number, heightKm: number, count: number, raw = false): Promise<string[]> {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return [];
+export async function geoSearchByBox(...args: Parameters<typeof geoSearchByBoxStrict>): Promise<string[]> {
   try {
-    const finalKey = raw ? key : prefixKey(key);
-    const pipeline = [['GEOSEARCH', finalKey, 'FROMLONLAT', String(lon), String(lat), 'BYBOX', String(widthKm), String(heightKm), 'km', 'ASC', 'COUNT', String(count)]];
-    const resp = await fetch(`${url}/pipeline`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'User-Agent': 'worldmonitor-server/1.0 (redis)',
-      },
-      body: JSON.stringify(pipeline),
-      signal: AbortSignal.timeout(REDIS_PIPELINE_TIMEOUT_MS),
-    });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as Array<{ result?: string[] }>;
-    return data[0]?.result ?? [];
-  } catch (err) {
-    console.warn('[redis] geoSearchByBox failed:', errMsg(err));
+    return await geoSearchByBoxStrict(...args);
+  } catch (error) {
+    logCacheReadError(args[0], error);
     return [];
   }
 }
 
-export async function getHashFieldsBatch(
+export async function getHashFieldsBatch(...args: Parameters<typeof getHashFieldsBatchStrict>): Promise<Map<string, string>> {
+  try {
+    return await getHashFieldsBatchStrict(...args);
+  } catch (error) {
+    logCacheReadError(args[0], error);
+    return new Map();
+  }
+}
+
+export async function geoSearchByBoxStrict(key: string, lon: number, lat: number, widthKm: number, heightKm: number, count: number, raw = false): Promise<string[]> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) throw new Error('Redis unavailable');
+  const finalKey = raw ? key : prefixKey(key);
+  const pipeline = [['GEOSEARCH', finalKey, 'FROMLONLAT', String(lon), String(lat), 'BYBOX', String(widthKm), String(heightKm), 'km', 'ASC', 'COUNT', String(count)]];
+  const resp = await fetch(`${url}/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'worldmonitor-server/1.0 (redis)',
+    },
+    body: JSON.stringify(pipeline),
+    signal: AbortSignal.timeout(REDIS_PIPELINE_TIMEOUT_MS),
+  });
+  if (!resp.ok) throw new Error(`Redis HTTP ${resp.status}`);
+  const data = (await resp.json()) as Array<{ result?: string[]; error?: string }>;
+  if (data[0]?.error || !Array.isArray(data[0]?.result) || !data[0].result.every(value => typeof value === 'string')) throw new Error('Invalid GEOSEARCH result');
+  return data[0].result;
+}
+
+export async function getHashFieldsBatchStrict(
   key: string,
   fields: string[],
   raw = false,
@@ -1214,32 +1254,26 @@ export async function getHashFieldsBatch(
   if (fields.length === 0) return result;
   const url = process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return result;
-  try {
-    const finalKey = raw ? key : prefixKey(key);
-    const pipeline = [['HMGET', finalKey, ...fields]];
-    const resp = await fetch(`${url}/pipeline`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'User-Agent': 'worldmonitor-server/1.0 (redis)',
-      },
-      body: JSON.stringify(pipeline),
-      signal: AbortSignal.timeout(resolvePipelineTimeoutMs(timeoutMs)),
-    });
-    if (!resp.ok) return result;
-    const data = (await resp.json()) as Array<{ result?: (string | null)[] }>;
-    const values = data[0]?.result;
-    if (values) {
-      for (let i = 0; i < fields.length; i++) {
-        // Use a null/undefined check rather than a truthy test: "" is a
-        // legitimate Redis hash value and must be preserved (see #3530).
-        if (values[i] != null) result.set(fields[i]!, values[i]!);
-      }
-    }
-  } catch (err) {
-    console.warn('[redis] getHashFieldsBatch failed:', errMsg(err));
+  if (!url || !token) throw new Error('Redis unavailable');
+  const finalKey = raw ? key : prefixKey(key);
+  const pipeline = [['HMGET', finalKey, ...fields]];
+  const resp = await fetch(`${url}/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'worldmonitor-server/1.0 (redis)',
+    },
+    body: JSON.stringify(pipeline),
+    signal: AbortSignal.timeout(resolvePipelineTimeoutMs(timeoutMs)),
+  });
+  if (!resp.ok) throw new Error(`Redis HTTP ${resp.status}`);
+  const data = (await resp.json()) as Array<{ result?: (string | null)[]; error?: string }>;
+  const values = data[0]?.result;
+  if (data[0]?.error || !Array.isArray(values) || values.length !== fields.length || !values.every(value => value === null || typeof value === 'string')) throw new Error('Invalid HMGET result');
+  for (let i = 0; i < fields.length; i++) {
+    // Empty strings are legitimate Redis hash values (see #3530).
+    if (values[i] != null) result.set(fields[i]!, values[i]!);
   }
   return result;
 }

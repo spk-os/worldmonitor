@@ -323,6 +323,85 @@ describe('quantified cross-Strait activity (#5575)', () => {
     assert.ok(elapsedMs < 1_500, `expected bounded linear report-body scan, took ${Math.round(elapsedMs)}ms`);
   });
 
+  it('rejects a report padded with repeated window openers in linear time', () => {
+    // With no "(UTC+8)" to end on, every "6 a.m." start used to rescan the
+    // rest of the body, once per later "to 6 a.m.".
+    const hostileDetail = fixture('mnd-detail.html').replace(
+      '<p>1.Date:',
+      `<p>${'6 a.m. Jan 1 to '.repeat(4_096)}</p><p>1.Date:`,
+    ).replaceAll('(UTC+8)', '(local)');
+    const startedAt = performance.now();
+    assert.throws(
+      () => parseTaiwanMndDetail(hostileDetail, {
+        sourceUrl: 'https://www.mnd.gov.tw/en/News/PLAAct/87151',
+        retrievedAt,
+        expectedPublicationDay: '2026-07-25',
+      }),
+      /^Error: MND_REPORTING_WINDOW_/,
+    );
+    const elapsedMs = performance.now() - startedAt;
+    assert.ok(elapsedMs < 250, `expected a bounded window scan, took ${Math.round(elapsedMs)}ms`);
+  });
+
+  it('finds the reporting window after an earlier (UTC+8) mention', () => {
+    const html = fixture('mnd-detail.html').replace(
+      '<p>1.Date:',
+      '<p>All times are Taiwan time (UTC+8).</p><p>1.Date:',
+    );
+    const observation = parseTaiwanMndDetail(html, {
+      sourceUrl: 'https://www.mnd.gov.tw/en/News/PLAAct/87151',
+      retrievedAt,
+      expectedPublicationDay: '2026-07-25',
+    });
+    assert.equal(observation.reportingDay, '2026-07-25');
+    assert.equal(observation.reportingPeriod.start, '2026-07-23T22:00:00.000Z');
+  });
+
+  it('finds the reporting window after many earlier (UTC+8) mentions', () => {
+    const html = fixture('mnd-detail.html').replace(
+      '<p>1.Date:',
+      `<p>${'Taiwan time (UTC+8). '.repeat(12)}</p><p>1.Date:`,
+    );
+    const observation = parseTaiwanMndDetail(html, {
+      sourceUrl: 'https://www.mnd.gov.tw/en/News/PLAAct/87151',
+      retrievedAt,
+      expectedPublicationDay: '2026-07-25',
+    });
+    assert.equal(observation.reportingDay, '2026-07-25');
+  });
+
+  it('rejects a report full of (UTC+8) mentions without a window in bounded time', () => {
+    const hostileDetail = fixture('mnd-detail.html').replace(
+      '<p>1.Date:',
+      `<p>${'6 a.m. Jan 1 (UTC+8) '.repeat(4_096)}</p><p>1.Date:`,
+    );
+    const startedAt = performance.now();
+    // The first "6 a.m. Jan 1" pairs with the real window's "to 6 a.m. Jul. 25",
+    // as the full regex would pair them, and that span is rejected as invalid.
+    assert.throws(
+      () => parseTaiwanMndDetail(hostileDetail, {
+        sourceUrl: 'https://www.mnd.gov.tw/en/News/PLAAct/87151',
+        retrievedAt,
+        expectedPublicationDay: '2026-07-25',
+      }),
+      /^Error: MND_REPORTING_WINDOW_/,
+    );
+    const elapsedMs = performance.now() - startedAt;
+    assert.ok(elapsedMs < 250, `expected a bounded marker scan, took ${Math.round(elapsedMs)}ms`);
+  });
+
+  it('rejects a report with no (UTC+8) window marker', () => {
+    const html = fixture('mnd-detail.html').replaceAll('(UTC+8)', '(local)');
+    assert.throws(
+      () => parseTaiwanMndDetail(html, {
+        sourceUrl: 'https://www.mnd.gov.tw/en/News/PLAAct/87151',
+        retrievedAt,
+        expectedPublicationDay: '2026-07-25',
+      }),
+      /^Error: MND_REPORTING_WINDOW_MISSING$/,
+    );
+  });
+
   it('keeps deep ancestry lookups linear when near-limit closing tags do not match', () => {
     const hostileAncestry = `${'<x>'.repeat(12_000)}${'</y>'.repeat(12_000)}`;
     const hostileDetail = fixture('mnd-detail.html').replace(
@@ -2992,8 +3071,9 @@ describe('quantified cross-Strait activity (#5575)', () => {
     );
   });
 
+  for (const failureMessage of ['request timeout', 'fetch failed']) {
   for (const failure of ['none', 'list', 'detail'] as const) {
-    it(`uses MND proxy only after a timeout (${failure}) and resets the route each run`, async () => {
+    it(`uses MND proxy after ${failureMessage} (${failure}) and resets the route each run`, async () => {
       const direct: string[] = [];
       const proxied: string[] = [];
       const list = mndListWithCount(MND_MAX_DETAIL_REQUESTS_PER_RUN);
@@ -3006,7 +3086,7 @@ describe('quantified cross-Strait activity (#5575)', () => {
           if (url.includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
           direct.push(url);
           if (failure === 'list' || (failure === 'detail' && !url.includes('plaactlist'))) {
-            throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+            throw new TypeError(failureMessage);
           }
           return new Response(url.includes('plaactlist') ? list : fixture('mnd-detail.html'));
         },
@@ -3038,6 +3118,7 @@ describe('quantified cross-Strait activity (#5575)', () => {
       }
     });
   }
+  }
 
   it('uses direct retry when a preferred proxy later times out on an MND list page', async () => {
     const transports: string[] = [];
@@ -3049,7 +3130,7 @@ describe('quantified cross-Strait activity (#5575)', () => {
         if (url.includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
         transports.push(`direct:${new URL(url).pathname}`);
         if (url === CROSS_STRAIT_SOURCE_CONTRACTS.taiwanMnd.listUrl) {
-          throw new Error('request timeout');
+          throw new TypeError('fetch failed');
         }
         if (url.endsWith('/plaactlist/2')) return new Response(mndListWithCount(1, 90_100));
         return new Response(fixture('mnd-detail.html'));
@@ -3338,7 +3419,152 @@ describe('quantified cross-Strait activity (#5575)', () => {
     assert.equal(clock, 20_000);
   });
 
-  it('publishes recovered MND proxy data and retains the true success clock when both routes later fail', async () => {
+  it('does not retry a buffered MND proxy body failure as a direct header failure', async () => {
+    const direct: string[] = [];
+    const proxied: string[] = [];
+    const list = mndListWithCount(MND_MAX_DETAIL_REQUESTS_PER_RUN);
+    const snapshot = await fetchCrossStraitActivitySnapshot({
+      now: Date.parse(retrievedAt), proxyUrl: '', mndProxyUrl: 'https://proxy.test',
+      sleepFn: async () => {},
+      fetchFn: async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
+        direct.push(url);
+        throw new TypeError('fetch failed');
+      },
+      proxyRequestFn: (url, config, options) => {
+        proxied.push(url);
+        return proxyFetch(url, config, {
+          ...options,
+          connectTunnel: async () => ({ socket: {}, destroy: () => {} }),
+          requestFn: (_options, onResponse) => Object.assign(new EventEmitter(), {
+            end() {
+              const body = Object.assign(new PassThrough(), { headers: {}, statusCode: 200 });
+              onResponse(body);
+              if (url.includes('plaactlist')) body.end(list);
+              else body.destroy(Object.assign(new Error('response stream reset'), { code: 'ECONNRESET' }));
+            },
+          }),
+        });
+      },
+    });
+    const mnd = snapshot.sources.find(source => source.id === 'taiwan-mnd');
+    assert.deepEqual(direct, [CROSS_STRAIT_SOURCE_CONTRACTS.taiwanMnd.listUrl]);
+    assert.equal(proxied.length, 1 + MND_MAX_DETAIL_REQUESTS_PER_RUN);
+    assert.equal(new Set(proxied).size, proxied.length);
+    assert.equal(mnd.transportStatus, 'error');
+    assert.equal(mnd.lastSuccessAt, null);
+    assert.deepEqual(mnd.errorCodes, ['SOURCE_ERROR']);
+    assert.equal(mnd.requestDiagnostics.filter(row => row.purpose === 'detail').length,
+      MND_MAX_DETAIL_REQUESTS_PER_RUN);
+    for (const diagnostic of mnd.requestDiagnostics.filter(row => row.purpose === 'detail')) {
+      assert.equal(diagnostic.stage, 'response_body');
+      assert.equal(diagnostic.httpStatus, 200);
+      assert.equal(diagnostic.proxyConnectStatus, null);
+      assert.equal(diagnostic.transportErrorCode, 'ECONNRESET');
+    }
+  });
+
+  it('keeps unknown MND proxy failures unknown and excludes untrusted diagnostic fields', async () => {
+    const secret = 'proxy-user:proxy-secret@proxy.test';
+    for (const details of [undefined, {
+      stage: secret, httpStatus: 999, proxyConnectStatus: '407', message: secret,
+    }, {
+      stage: 'proxy_connect', httpStatus: 407, proxyConnectStatus: 407, message: secret,
+    }]) {
+      const snapshot = await fetchCrossStraitActivitySnapshot({
+        now: Date.parse(retrievedAt), proxyUrl: '', mndProxyUrl: `https://${secret}`,
+        sleepFn: async () => {},
+        fetchFn: async (input: string | URL | Request) => {
+          if (String(input).includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
+          throw new TypeError('fetch failed');
+        },
+        proxyRequestFn: async () => {
+          throw Object.assign(new Error(secret), { proxyFailure: details });
+        },
+      });
+      const mnd = snapshot.sources.find(source => source.id === 'taiwan-mnd');
+      const diagnostic = mnd.requestDiagnostics.find(row => row.transport === 'proxy');
+      assert.equal(diagnostic.stage, details?.stage === 'proxy_connect' ? 'proxy_connect' : 'unknown');
+      assert.equal(diagnostic.httpStatus, null);
+      assert.equal(diagnostic.proxyConnectStatus, details?.stage === 'proxy_connect' ? 407 : null);
+      assert.equal(diagnostic.errorCode, 'SOURCE_ERROR');
+      assert.equal(mnd.requestCount, 2);
+      assert.equal(mnd.lastSuccessAt, null);
+      assert.equal(JSON.stringify(snapshot).includes('proxy-secret'), false);
+    }
+  });
+
+  it('retains only allowlisted native MND transport codes without changing failure policy', async (t) => {
+    for (const nativeCode of ['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID',
+      'EPROTO', 'ECONNRESET', 'ENOTFOUND', 'UNRECOGNIZED_SECRET', 123, undefined]) {
+      const expected = typeof nativeCode === 'string' && nativeCode !== 'UNRECOGNIZED_SECRET'
+        ? nativeCode : undefined;
+      const snapshot = await fetchCrossStraitActivitySnapshot({
+        now: Date.parse(retrievedAt), proxyUrl: '', mndProxyUrl: 'http://proxy.test',
+        sleepFn: async () => {},
+        fetchFn: async (input: string | URL | Request) => {
+          if (String(input).includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
+          throw new TypeError('fetch failed SECRET', { cause: Object.assign(new Error('SECRET'), { code: nativeCode }) });
+        },
+        proxyRequestFn: async () => {
+          throw Object.assign(new Error('TLS failure SECRET'), {
+            code: nativeCode,
+            proxyFailure: { stage: 'target_tls', proxyConnectStatus: 200 },
+          });
+        },
+      });
+      const mnd = snapshot.sources.find(source => source.id === 'taiwan-mnd');
+      assert.equal(mnd.requestCount, 2);
+      assert.equal(mnd.lastSuccessAt, null);
+      assert.equal(mnd.lastAttemptAt, retrievedAt);
+      assert.deepEqual(mnd.errorCodes, ['SOURCE_ERROR']);
+      assert.deepEqual(mnd.requestDiagnostics.map(row => row.transportErrorCode), [expected, expected]);
+      assert.ok(mnd.requestDiagnostics.every(row => row.httpStatus === null));
+      assert.equal(mnd.requestDiagnostics[1].stage, 'target_tls');
+      assert.equal(mnd.requestDiagnostics[1].proxyConnectStatus, 200);
+      assert.equal(JSON.stringify(snapshot).includes('SECRET'), false);
+      assert.equal(JSON.stringify(projectCrossStraitActivityBootstrap(snapshot)).includes('transportErrorCode'), false);
+      const stored = new Map();
+      const logs: unknown[][] = [];
+      const logMock = t.mock.method(console, 'warn', (...args: unknown[]) => { logs.push(args); });
+      await fetchCrossStraitActivitySeedSnapshot({
+        readSnapshot: async () => null, fetchSnapshot: async () => snapshot,
+        writeHealth: value => writeSourceHealth(value, async (key, row) => { stored.set(key, row); }, async key => stored.get(key) ?? null),
+      });
+      assert.deepEqual(logs, [['[cross-strait] MND request failures', JSON.stringify({
+        attemptedAt: retrievedAt, failures: mnd.requestDiagnostics,
+      })]]);
+      assert.deepEqual(stored.get(healthTesting.STANDALONE_KEYS.crossStraitActivityTaiwanMnd).requestDiagnostics,
+        mnd.requestDiagnostics);
+      logMock.mock.restore();
+    }
+  });
+
+  it('does not let hostile native-code properties replace an MND failure', async () => {
+    for (const property of ['code', 'cause']) {
+      const failure = new Error('transport failed');
+      Object.defineProperty(failure, property, { get() { throw new Error('diagnostic getter SECRET'); } });
+      Object.freeze(failure);
+      const snapshot = await fetchCrossStraitActivitySnapshot({
+        now: Date.parse(retrievedAt), proxyUrl: '', mndProxyUrl: 'http://proxy.test',
+        sleepFn: async () => {},
+        fetchFn: async (input: string | URL | Request) => {
+          if (String(input).includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
+          throw failure;
+        },
+        proxyRequestFn: async () => { throw failure; },
+      });
+      const mnd = snapshot.sources.find(source => source.id === 'taiwan-mnd');
+      assert.equal(mnd.requestCount, 2);
+      assert.deepEqual(mnd.errorCodes, ['SOURCE_ERROR']);
+      assert.ok(mnd.requestDiagnostics.every(row => !('transportErrorCode' in row)));
+      assert.equal(failure.message, 'transport failed');
+      assert.equal(JSON.stringify(snapshot).includes('SECRET'), false);
+    }
+  });
+
+  it('recovers MND header failures and keeps repeated unusable coverage actionable', async () => {
     const stored = new Map();
     const writer = async (key, value) => { stored.set(key, value); };
     const reader = async key => stored.get(key) ?? null;
@@ -3355,7 +3581,7 @@ describe('quantified cross-Strait activity (#5575)', () => {
         sleepFn: async () => {},
         fetchFn: async (input: string | URL | Request) => {
           if (String(input).includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
-          throw new Error('request timeout');
+          throw new TypeError('fetch failed');
         },
         proxyRequestFn: async (url: string) => {
           if (!recovers) throw new Error('proxy timeout');
@@ -3367,6 +3593,8 @@ describe('quantified cross-Strait activity (#5575)', () => {
       const meta = stored.get(metaKey);
       assert.equal(meta.fetchedAt, recovers ? now : Date.parse(retrievedAt));
       assert.equal(meta.consecutiveSourceFailures, recovers ? 0 : attempt);
+      assert.equal(snapshot.sources.find(source => source.id === 'taiwan-mnd')
+        .requestDiagnostics[0].errorCode, 'SOURCE_ERROR');
       assert.ok(snapshot.observations.some(row => row.sourceId === 'taiwan-mnd'));
       const entry = classifyKey(name, dataKey, { allowOnDemand: true }, {
         keyStrens: new Map([[dataKey, Buffer.byteLength(JSON.stringify(stored.get(dataKey)))]]),
@@ -3378,6 +3606,32 @@ describe('quantified cross-Strait activity (#5575)', () => {
       previousSnapshot = snapshot;
     }
   });
+
+  for (const response of ['http-error', 'body-error', 'empty-list'] as const) {
+    it(`does not retry an MND ${response} as a header transport failure`, async () => {
+      let directCalls = 0;
+      let proxyCalls = 0;
+      const snapshot = await fetchCrossStraitActivitySnapshot({
+        now: Date.parse(retrievedAt), proxyUrl: '', mndProxyUrl: 'https://proxy.test',
+        sleepFn: async () => {},
+        fetchFn: async (input: string | URL | Request) => {
+          if (String(input).includes('mod.go.jp')) return new Response(usableJapanEnglishIndex);
+          directCalls += 1;
+          if (response === 'http-error') return new Response('unavailable', { status: 503 });
+          if (response === 'body-error') return new Response(new ReadableStream({
+            start(controller) { controller.error(new TypeError('terminated')); },
+          }));
+          return new Response('<html></html>');
+        },
+        proxyRequestFn: async () => { proxyCalls += 1; throw new Error('must not proxy'); },
+      });
+      const mnd = snapshot.sources.find(source => source.id === 'taiwan-mnd');
+      assert.equal(directCalls, response === 'empty-list' ? MND_MAX_LIST_PAGES_PER_BACKFILL_RUN : 1);
+      assert.equal(proxyCalls, 0);
+      assert.equal(mnd.transportStatus, 'error');
+      assert.equal(mnd.lastSuccessAt, null);
+    });
+  }
 
   for (const failure of ['metadata', 'timeout'] as const) it(`retries transient MND detail ${failure} within the detail request cap`, async () => {
     const list = mndListWithCount(MND_MAX_DETAIL_REQUESTS_PER_RUN);
@@ -3520,7 +3774,7 @@ describe('quantified cross-Strait activity (#5575)', () => {
             return new Response(new ReadableStream({
               pull(controller) {
                 clock += 20_000;
-                controller.error(new DOMException('timeout SECRET upstream body', 'TimeoutError'));
+                controller.error(Object.assign(new Error('timeout SECRET upstream body'), { code: 'UND_ERR_BODY_TIMEOUT' }));
               },
             }), { status: 206 });
           }
@@ -3533,6 +3787,7 @@ describe('quantified cross-Strait activity (#5575)', () => {
       assert.ok(failures.every(row => row.purpose === purpose && row.httpStatus === 206
         && row.errorCode === 'TIMEOUT' && Number.isInteger(row.elapsedMs) && row.elapsedMs >= 0));
       assert.ok(failures.every(row => row.attempt <= 2));
+      assert.ok(failures.every(row => row.transportErrorCode === 'UND_ERR_BODY_TIMEOUT'));
       assert.ok(mnd.requestDiagnostics.length <= mnd.requestCount);
       assert.equal(JSON.stringify(mnd.requestDiagnostics).includes('SECRET'), false);
       assert.ok(snapshot.observations.some(row => row.sourceUrl.endsWith('/86001')));
@@ -3611,8 +3866,10 @@ describe('quantified cross-Strait activity (#5575)', () => {
       assert.deepEqual(mnd?.requestDiagnostics?.filter(row => row.path.endsWith('/90000'))
         .map(({ elapsedMs, ...failure }) => failure), failures.map((failure, index) => ({
         path: '/en/News/PLAAct/90000', purpose: 'detail', attempt: index + 1,
-        stage: failure === 'timeout' ? 'response_headers' : 'parse',
+        stage: failure === 'timeout'
+          ? (index === 1 && failures[0] === 'timeout' ? 'unknown' : 'response_headers') : 'parse',
         httpStatus: failure === 'timeout' ? null : 200,
+        ...(failure === 'timeout' && index === 1 && failures[0] === 'timeout' ? { proxyConnectStatus: null } : {}),
         errorCode: failure === 'timeout' ? 'TIMEOUT' : 'MND_PUBLICATION_METADATA_MISSING',
         ...(index === 1 && failures[0] === 'timeout' ? { transport: 'proxy' } : {}),
       })));

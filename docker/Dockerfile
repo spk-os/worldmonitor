@@ -3,10 +3,12 @@
 # Multi-stage build for the World Monitor web app (frontend only).
 
 # Stage 1: Build the frontend with TypeScript + Vite.
-FROM node:24-alpine@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf AS builder
+# Only static assets reach nginx. Keep Node native to avoid QEMU crashes during npm ci.
+FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS builder
 ARG BUILDKIT_SBOM_SCAN_STAGE=true
 
 WORKDIR /app
+ENV npm_config_install_links=true
 
 # Copy source and build.
 COPY . .
@@ -47,11 +49,19 @@ RUN npm run build:pro
 # and the prebuild openapi/agent-skills generators.
 RUN npx tsc && npx vite build
 RUN test -s dist/product-facts.json
+# The SPA entry point. vite.config.ts's dashboardHtmlOutputPlugin renames
+# index.html -> dashboard.html, and docker/nginx.conf.template both indexes it
+# and falls back to it from `location /` — so if the rename ever changes, every
+# route in the image serves a 404 while every other assertion here still passes.
+RUN test -s dist/dashboard.html
 # Assert the /pro pages survived the public/ -> dist/ copy. build:pro succeeding
 # proves public/pro/ exists; it does NOT prove Vite copied it, and nginx routes
 # `location ^~ /pro` regardless (#6898). Without this an outDir/publicDir change
 # ships a green image that 404s behind a live route.
 RUN test -s dist/pro/index.html && test -s dist/pro/welcome.html
+# nginx.conf.template's error_page points 5xx at /500.html; if the copy ever
+# breaks, nginx silently falls back to its stock error page.
+RUN test -s dist/500.html
 
 
 # Stage 2: Serve the built assets from nginx.
@@ -66,6 +76,8 @@ COPY --from=builder /app/dist/ ./
 COPY docker/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY docker/nginx-security-headers.conf /etc/nginx/security_headers.conf
 COPY docker/nginx-embed-security-headers.conf /etc/nginx/embed_security_headers.conf
+COPY docker/nginx-oauth-authorize-security-headers.conf /etc/nginx/oauth_authorize_security_headers.conf
+COPY docker/nginx-youtube-embed-security-headers.conf /etc/nginx/youtube_embed_security_headers.conf
 COPY docker/docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 

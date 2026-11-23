@@ -282,7 +282,12 @@ function parseMcpAppsInventory({
   if (!registryBlockMatch) {
     throw new Error('docs-stats: could not parse UI_RESOURCE_REGISTRY');
   }
-  const registryEntries = [...registryBlockMatch[1].matchAll(
+  const registryBody = [registryBlockMatch[1], ...[...uiRegistrySource.matchAll(/UI_RESOURCE_LIST_RESPONSE\.push\(\{([\s\S]*?)\}\);/g)].map(match => match[1])].join('\n');
+  const loaderSource = read('api/mcp/ui/news-dashboard-app.ts');
+  for (const [, name, uri] of loaderSource.matchAll(/^export\s+const\s+(\w+_UI_URI)\s*=\s*'([^']+)';/gm)) {
+    if (new RegExp(`\\b${name}\\b`).test(registryBody)) uiConstToUri.set(name, uri);
+  }
+  const registryEntries = [...registryBody.matchAll(
     /uri:\s*(\w+_UI_URI),\s*\n\s*name:\s*'((?:\\'|[^'])*)',\s*\n\s*description:\s*\n\s*'((?:\\'|[^'])*)',/g,
   )].map((m) => ({
     uriConst: m[1],
@@ -299,8 +304,11 @@ function parseMcpAppsInventory({
   }
 
   const toolLinks = [];
-  for (const source of [rpcToolsSource, cacheToolsSource]) {
-    for (const block of findTopLevelObjectBlocks(source)) {
+  const compiledToolSources = [];
+  if (uiConstToUri.has('NEWS_DASHBOARD_UI_URI')) compiledToolSources.push(read('api/mcp/registry/news-dashboard.ts'));
+  if (uiConstToUri.has('COUNTRY_VIEW_UI_URI')) compiledToolSources.push(read('api/mcp/registry/country-view.ts'));
+  for (const source of [rpcToolsSource, cacheToolsSource, ...compiledToolSources]) {
+    for (const block of (compiledToolSources.includes(source) ? source.split(/(?=^ {2}name:)/m) : findTopLevelObjectBlocks(source))) {
       const name = block.match(/^\s+name:\s*'([^']+)'/m)?.[1];
       const uriConst = block.match(/^\s+_uiResourceUri:\s*(\w+_UI_URI),/m)?.[1];
       if (name && uriConst) {
@@ -631,6 +639,12 @@ const HEALTH_REGISTRY_ACCOUNTED_MUTATIONS = [
   // -1: the iran-events sunset drops the key unless IRAN_EVENTS_ENABLED=true,
   // which defaults to false — so the documented (production) registry omits it.
   'delete BOOTSTRAP_KEYS.iranEvents;',
+  // -1: the strike-pressure tally (since CII v12) is produced by the same relay loop,
+  // so the same switch drops it from STANDALONE_KEYS.
+  'delete STANDALONE_KEYS.strikePressure;',
+  // -1: the v2 strike tally (CII v15 B3 shadow) runs in the same relay loop's
+  // shadow twin under the same switch.
+  'delete STANDALONE_KEYS.strikePressureV2;',
 ];
 
 const normalizeMutation = (line) => line.trim().replace(/\s+/g, ' ');
@@ -792,9 +806,15 @@ function parseHealthProbedKeys(rawSource = read('api/health.js')) {
   // key missed, one phantom invented) net to an identical count but not to an
   // identical set. computeStats stores only the counts: dumping 256 key names
   // into the committed stats.json would bury the claims it actually publishes.
+  for (const gated of ['strikePressure', 'strikePressureV2']) {
+    if (!standaloneKeys.includes(gated)) {
+      throw new Error(`docs-stats: STANDALONE_KEYS no longer declares ${gated}, so the sunset delete subtracts twice`);
+    }
+  }
   const effectiveBootstrap = [...bootstrapKeys, ...addedNames].filter((k) => k !== 'iranEvents');
+  const effectiveStandalone = standaloneKeys.filter((k) => k !== 'strikePressure' && k !== 'strikePressureV2');
   const bootstrap = bootstrapKeys.length + addedMarkets - 1;
-  const standalone = standaloneKeys.length;
+  const standalone = standaloneKeys.length - 2;
   if (effectiveBootstrap.length !== bootstrap) {
     throw new Error(`docs-stats: internal — bootstrap arithmetic (${bootstrap}) disagrees with its key list (${effectiveBootstrap.length})`);
   }
@@ -803,7 +823,7 @@ function parseHealthProbedKeys(rawSource = read('api/health.js')) {
     standalone,
     total: bootstrap + standalone,
     bootstrapKeys: effectiveBootstrap,
-    standaloneKeys,
+    standaloneKeys: effectiveStandalone,
   };
 }
 
@@ -1055,8 +1075,9 @@ function computeStats({ sourceAttribution: suppliedAttribution } = {}) {
   const freshnessSources = (metaBlock.match(/^\s+\w+:\s*\{\s*name:/gm) || []).length;
   const freshnessRequiredForRisk = (metaBlock.match(/requiredForRisk:\s*true/g) || []).length;
 
-  // ---- Feed definitions (src/config/feeds.ts) — floor metric ----
-  const feedDefinitions = (read('src/config/feeds.ts').match(/name:\s*'/g) || []).length;
+  // ---- Feed definitions (shared/news-catalog.json) ----
+  // One record per feed; a feed placed in several categories counts once.
+  const feedDefinitions = JSON.parse(read('shared/news-catalog.json')).feeds.length;
 
   // ---- Source attribution inventory (scripts/server/api/src URL contracts) ----
   // Keep this separate from the feed-label count: one provider can expose
@@ -1346,11 +1367,11 @@ export function validateVolatileInventoryClaims() {
     { path: 'docs/data-sources.mdx', text: /25 feed categories would have generated 25,000 edge invocations/ },
     { path: 'docs/tradingview-screener-integration.md', text: /41\/41 operations/ },
     { path: 'docs/api-versioning.mdx', text: /version 1 operation/ },
-    { path: 'docs/architecture.mdx', text: /protoc-gen-openapiv3.*OpenAPI 3\.1\.0 specs/ },
+    { path: 'docs/architecture-topics/api-contracts-and-bootstrap.mdx', text: /protoc-gen-openapiv3.*OpenAPI 3\.1\.0 specs/ },
     { path: 'docs/PRESS_KIT.md', text: /72 indicators, 21 active dimensions, 6 domains/ },
     { path: 'docs/documentation.mdx', text: /72 indicators across 21 active dimensions and 6 domains/ },
     { path: 'docs/features.mdx', text: /72 indicators across 21 active dimensions and 6 domains/ },
-    { path: 'docs/overview.mdx', text: /72 indicators across 21 active dimensions and 6 domains/ },
+    { path: 'docs/platform-evaluation.mdx', text: /72 indicators across 21 active dimensions and 6 domains/ },
     { path: 'public/llms-full.txt', text: /72 indicators across 21 active dimensions, 6 domains/ },
     { path: 'public/llms.txt', text: /live in 190\+ countries/ },
     { path: 'public/llms.txt', text: /structural resilience ranked for/ },
@@ -1362,7 +1383,7 @@ export function validateVolatileInventoryClaims() {
     { path: 'blog-site/src/content/blog/country-risk-monitoring-workflow-for-analysts.md', text: /72 indicators, 21 active dimensions, and 6 domains/ },
     // Fixed resilience schema. tests/resilience-doc-parity.test.mts derives
     // these values from the scorer registry and validates this exact page.
-    { path: 'docs/methodology/country-resilience-index.mdx', text: /196 countries using 72 indicators across 21 dimensions and 6 domains/ },
+    { path: 'docs/methodology/country-resilience-index.mdx', text: /\d+ of 196 countries ranked, using 72 indicators across 21 dimensions and 6 domains/ },
     { path: 'docs/methodology/country-resilience-index.mdx', text: /pillars\[\].*six domains/ },
     { path: 'docs/methodology/country-resilience-index.mdx', text: /72 indicators across 21 active dimensions and 6 domains.*3 pillars.*2 structurally-retired dimensions/ },
     { path: 'docs/methodology/country-resilience-index.mdx', text: /196-country public rankable universe.*72 indicators across 21 active dimensions and 6 domains.*2 structurally-retired dimensions/ },
@@ -1383,9 +1404,9 @@ export function validateVolatileInventoryClaims() {
     { path: 'docs/methodology/news-digest-and-briefing.mdx', text: /`high-event`.*\+5 sources/ },
     { path: 'docs/methodology/news-digest-and-briefing.mdx', text: /`sanctions-regulatory`.*\+5 sources/ },
     { path: 'docs/methodology/news-digest-and-briefing.mdx', text: /`med`.*\+5 sources/ },
-    { path: 'docs/mcp-tools-reference.mdx', text: /current four feeds, 5 is a compatibility safety threshold/ },
-    { path: 'docs/mcp-tools-reference.mdx', text: /across seven domains/ },
-    { path: 'docs/mcp-tools-reference.mdx', text: /between two airports/ },
+    { path: 'docs/mcp-tools/military-escalation.mdx', text: /current four feeds, 5 is a compatibility safety threshold/ },
+    { path: 'docs/mcp-tools/military-escalation.mdx', text: /across seven domains/ },
+    { path: 'docs/mcp-tools/movement-infrastructure.mdx', text: /between two airports/ },
     { path: 'docs/webcam-layer.mdx', text: /up to 4 webcams simultaneously/ },
     { path: 'docs/webcam-layer.mdx', text: /more than 4 webcams are pinned/ },
     { path: 'docs/webcam-layer.mdx', text: /Maximum 4 webcams can be active/ },
@@ -1394,7 +1415,7 @@ export function validateVolatileInventoryClaims() {
     // Fixed scoring universe: tests/chokepoint-scenario-doc-parity.test.mjs
     // derives the exact registry membership and validates this methodology.
     { path: 'docs/methodology/chokepoints.mdx', text: /13 monitored waterways/ },
-    { path: 'blog-site/src/content/blog/alerts-notification-channels-worldmonitor.md', text: /six channels/i },
+    { path: 'blog-site/src/content/blog/alerts-notification-channels-worldmonitor.md', text: /seven channels/i },
     { path: 'blog-site/src/content/blog/aviation-intelligence-airports-airspace-flight-prices.md', text: /between any two airports/ },
     { path: 'blog-site/src/content/blog/build-supply-chain-early-warning-system-api.md', text: /Three signals, three endpoints/ },
     { path: 'blog-site/src/content/blog/free-geopolitical-data-apis-2026.md', text: /ingest ten feeds/ },

@@ -1,15 +1,17 @@
+import { observeDashboardFirstInteraction } from '@/components/dashboard-interaction-analytics';
 import type {
   AppContext,
   AppModule,
   UnifiedSettingsController,
-  UnifiedSettingsTabId,
 } from '@/app/app-context';
+import type { SettingsSectionId } from '@/config/settings-sections';
 import { applyVisibleMapDimension } from '@/app/map-dimension-control';
 import type { UnifiedSettingsConfig } from '@/components/UnifiedSettings';
 import type { AirlineIntelPanel } from '@/components/AirlineIntelPanel';
 import type { CustomWidgetPanel } from '@/components/CustomWidgetPanel';
 import { deleteWidget, getWidget, saveWidget, isProUser, isProTierResolved } from '@/services/widget-store';
 import { hasPremiumAccess } from '@/services/panel-gating';
+import { isOrbitalLookupOpen } from '@/services/orbital/lookup-host';
 import {
   sanitizeLockedLayers,
   shouldSanitizeLockedLayers,
@@ -18,6 +20,7 @@ import {
   FREE_MAX_PANELS,
   FREE_MAX_SOURCES,
   countFreePanelCapUsage,
+  enforceFreePanelLimit,
   isFreePanelCapCounted,
   isPanelEntitled,
   userSetPanelEnabled,
@@ -37,6 +40,9 @@ import { LlmStatusIndicator } from '@/components/LlmStatusIndicator';
 import type { PredictionPanel } from '@/components/PredictionPanel';
 import {
   buildMapUrl,
+  withMapCentreOf,
+  withUrlFragment,
+  withoutVariantScopedUrlState,
   debounce,
   loadFromStorage,
   saveToStorage,
@@ -60,6 +66,7 @@ import { resolveNewsCategories, enabledNewsCategoryKeys } from '@/config/feed-re
 import { VARIANT_META } from '@/config/variant-meta';
 import { isDesktopRuntime } from '@/services/runtime';
 import {
+  getMissionPreset,
   getMissionPresetsForVariant,
   applyMissionPresetToState,
   clearMissionPreset,
@@ -85,12 +92,20 @@ import {
   trackMissionSelected,
   trackPanelView,
   trackVariantSwitch,
+  replayPendingDashboardFirstInteraction,
   trackMapViewChange,
   trackMapLayerToggle,
   trackPanelToggled,
   trackDownloadClicked,
   trackGateHit,
+  trackLayoutCustomized,
 } from '@/services/analytics';
+import {
+  bindPromptToAccount,
+  decideAboutYouPrompt,
+  isPasskeyOfferPresent,
+  waitForActivationPromptDecision,
+} from '@/services/onboarding-prompt';
 import { detectPlatform, allButtons, buttonsForPlatform } from '@/components/DownloadBanner';
 import type { Platform } from '@/components/DownloadBanner';
 import { isOpenableExternalUrl, openExternalUrl } from '@/services/external-navigation';
@@ -101,6 +116,7 @@ import { WM_OPEN_NOTIFICATIONS_FOR_COUNTRY } from '@/utils/notify-country-link';
 import { AuthLauncher } from '@/components/AuthLauncher';
 import { AuthHeaderWidget } from '@/components/AuthHeaderWidget';
 import { t } from '@/services/i18n';
+import { getPanelDisplayName } from '@/services/panel-display-name';
 import { TvModeController } from '@/services/tv-mode';
 import { getAuthState, subscribeAuthState } from '@/services/auth-state';
 import { hasEmbedAccessForAccount, onEntitlementChange } from '@/services/entitlements';
@@ -111,7 +127,10 @@ import { evaluatePlaybackGate } from '@/services/gates/playback';
 import { resolveGateAction, type PanelGateReason } from '@/services/panel-gating';
 import { ExportGateControl } from '@/components/ExportGateControl';
 import { h, setTrustedHtml, trustedHtml } from '@/utils/dom-utils';
+import { renderCollapseIconSvg, renderExpandIconSvg } from '@/utils/ui-icons';
+import { copyText } from '@/utils/copy-text';
 import { scheduleAfterFirstPaint } from '@/utils/after-paint';
+import { declareOverlay, isModalOpen } from '@/utils/open-modal';
 import {
   isAgentAnalyticsSuppressed,
   isAgentPanelViewSuppressed,
@@ -132,6 +151,7 @@ import { MobilePrimaryNav } from '@/app/mobile-primary-nav';
 import {
   SPLIT_LAYOUT_MIN_WIDTH,
   LEGACY_WEB_SPLIT_LAYOUT_MIN_WIDTH,
+  isSplitLayoutViewport,
   MAP_COL_DEFAULT_PERCENT,
   clampMapColWidthPercent,
   getVisualMapSide,
@@ -145,7 +165,31 @@ import {
   type ResponsiveZoneListener,
 } from '@/app/responsive-zone-listener';
 import { stageVariantSelection } from '@/services/variant-panel-ownership';
-import { transferSourceGateOwnershipToUser as releaseSourceGateOwnership } from '@/services/source-cap';
+import { isMapUrlCentreClaimed, publishedMapCentre } from '@/app/orbital-map-focus';
+import { transferSourceGateOwnershipToUser as releaseSourceGateOwnership, stringSetsEqual } from '@/services/source-cap';
+
+/** Bound on each wait before the About-you card abstains for this load. */
+const ABOUT_YOU_WAIT_MS = 8_000;
+
+/** The signed-in user id once auth settles, or null (signed out or timeout). */
+function waitForSettledUserId(timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    let unsubscribe: (() => void) | null = null;
+    const finish = (userId: string | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      queueMicrotask(() => unsubscribe?.());
+      resolve(userId);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    unsubscribe = subscribeAuthState((state) => {
+      if (!state.isPending) finish(state.user?.id ?? null);
+    });
+    if (done) unsubscribe();
+  });
+}
 
 function readStorageValue(key: string): string | null {
   try {
@@ -191,7 +235,7 @@ class LazyUnifiedSettings implements UnifiedSettingsController {
   }
 
   open(
-    tab?: UnifiedSettingsTabId,
+    section?: SettingsSectionId,
     replaceOverlayId?: OverlayId,
     historyPending = false,
   ): Promise<boolean> {
@@ -203,7 +247,7 @@ class LazyUnifiedSettings implements UnifiedSettingsController {
     return this.load().then((settings) => {
       if (this.destroyed || this.openEpoch !== epoch) return false;
       if (pendingGate && !pendingGate.isCurrent()) return false;
-      settings.open(tab, pendingGate ? pendingId : replaceOverlayId);
+      settings.open(section, pendingGate ? pendingId : replaceOverlayId);
       return true;
     }).catch((error) => {
       // A rejection because the controller was torn down mid-load is a
@@ -221,6 +265,10 @@ class LazyUnifiedSettings implements UnifiedSettingsController {
 
   refreshPanelToggles(): void {
     this.instance?.refreshPanelToggles();
+  }
+
+  refreshSourceToggles(): void {
+    this.instance?.refreshSourceToggles();
   }
 
   close(): void {
@@ -290,9 +338,21 @@ export interface EventHandlerCallbacks {
   stopLayerActivity?: (layer: keyof MapLayers) => void;
   mountLiveNewsIfReady?: () => void;
   isFreeTierFallbackActive?: () => boolean;
+  focusStorageFacility?: (facilityId: string) => void;
+  /**
+   * Dashboard focus (#10453). `canUseFocus`: this account may set a focus.
+   * `promptForFocus`: open the focus editor on the active tab (the presets
+   * that ask for countries). `showFocusGate`: say a focus needs a plan this
+   * account does not have. All three route to PanelLayoutManager, which owns
+   * the tabs.
+   */
+  canUseFocus?: () => boolean;
+  promptForFocus?: () => void;
+  showFocusGate?: () => void;
 }
 
 export class EventHandlerManager implements AppModule {
+  private stopInteractionAnalytics: (() => void) | null = null;
   private ctx: AppContext;
   private callbacks: EventHandlerCallbacks;
 
@@ -302,6 +362,9 @@ export class EventHandlerManager implements AppModule {
   private boundDesktopExternalLinkHandler: ((e: MouseEvent) => void) | null = null;
   private boundIdleResetHandler: (() => void) | null = null;
   private boundStorageHandler: ((e: StorageEvent) => void) | null = null;
+  private boundOpenStorageAtlas: ((ev: Event) => void) | null = null;
+  /** Leaves map fullscreen when it is active; set by setupMapFullscreen. */
+  private exitMapFullscreen: (() => void) | null = null;
   private boundTvKeydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private boundThemeChangedHandler: (() => void) | null = null;
   private boundDropdownClickHandler: ((e: MouseEvent) => void) | null = null;
@@ -345,9 +408,12 @@ export class EventHandlerManager implements AppModule {
     if (!shareUrl) return;
     // Preserve the shared mobile-overlay marker while syncing map URL state;
     // replacing it with null makes Android Back skip the open sheet.
-    try { history.replaceState(history.state, '', shareUrl); } catch { }
+    // A satellite lookup centres the map on a picked point that must not reach the URL analytics read.
+    const url = isMapUrlCentreClaimed() ? withMapCentreOf(shareUrl, window.location.href) : shareUrl;
+    try { history.replaceState(history.state, '', withUrlFragment(url, window.location.hash)); } catch { }
   };
   private readonly debouncedUrlSync = debounce(this.writeUrlState, 250);
+  private urlStateSyncReady = false;
 
   private readonly debouncedWebcamReload = debounce(() => {
     if (this.ctx.mapLayers?.webcams) {
@@ -368,6 +434,9 @@ export class EventHandlerManager implements AppModule {
   }
 
   init(): void {
+    replayPendingDashboardFirstInteraction();
+    this.stopInteractionAnalytics?.();
+    this.stopInteractionAnalytics = observeDashboardFirstInteraction(this.ctx.container);
     this.setupSearchControls();
     this.setupEventListeners();
     this.mobilePrimaryNav.init();
@@ -493,10 +562,13 @@ export class EventHandlerManager implements AppModule {
 
   destroy(): void {
     this.closeEmbedDialog();
+    this.stopInteractionAnalytics?.();
+    this.stopInteractionAnalytics = null;
     this.debouncedUrlSync.cancel();
     this.debouncedWebcamReload.cancel();
     if (this.boundFullscreenHandler) {
       document.removeEventListener('fullscreenchange', this.boundFullscreenHandler);
+      document.removeEventListener('webkitfullscreenchange', this.boundFullscreenHandler);
       this.boundFullscreenHandler = null;
     }
     if (this.boundResizeHandler) {
@@ -533,6 +605,11 @@ export class EventHandlerManager implements AppModule {
       window.removeEventListener('storage', this.boundStorageHandler);
       this.boundStorageHandler = null;
     }
+    if (this.boundOpenStorageAtlas) {
+      window.removeEventListener('wm:open-storage-atlas', this.boundOpenStorageAtlas);
+      this.boundOpenStorageAtlas = null;
+    }
+    this.exitMapFullscreen = null;
     if (this.boundTvKeydownHandler) {
       document.removeEventListener('keydown', this.boundTvKeydownHandler);
       this.boundTvKeydownHandler = null;
@@ -721,6 +798,16 @@ export class EventHandlerManager implements AppModule {
     };
     window.addEventListener('storage', this.boundStorageHandler);
 
+    this.boundOpenStorageAtlas = (ev: Event) => {
+      const facilityId = (ev as CustomEvent<{ facilityId?: string }>).detail?.facilityId;
+      if (!facilityId) return;
+      if (!this.enablePanelById('storage-facility-map')) return;
+      // The fullscreen map covers the panel grid; leave it so the atlas can show.
+      this.exitMapFullscreen?.();
+      this.callbacks.focusStorageFacility?.(facilityId);
+    };
+    window.addEventListener('wm:open-storage-atlas', this.boundOpenStorageAtlas);
+
     // Handle panel close (X) button clicks
     this.boundPanelCloseHandler = ((e: CustomEvent<{ panelId: string }>) => {
       const { panelId } = e.detail;
@@ -823,11 +910,20 @@ export class EventHandlerManager implements AppModule {
     if (!this.ctx.isDesktopApp && fullscreenBtn) {
       fullscreenBtn.addEventListener('click', () => this.toggleFullscreen());
       this.boundFullscreenHandler = () => {
-        fullscreenBtn.textContent = document.fullscreenElement ? '\u26F6' : '\u26F6';
-        fullscreenBtn.classList.toggle('active', !!document.fullscreenElement);
+        const fullscreenDocument = this.getFullscreenDocument();
+        const activeFullscreen = Boolean(fullscreenDocument.fullscreenElement ?? fullscreenDocument.webkitFullscreenElement);
+        setTrustedHtml(
+          fullscreenBtn,
+          trustedHtml(
+            activeFullscreen ? renderCollapseIconSvg(14) : renderExpandIconSvg(14),
+            'header fullscreen toggle icon',
+          ),
+        );
+        fullscreenBtn.classList.toggle('active', activeFullscreen);
         this.syncMapAfterLayoutChange();
       };
       document.addEventListener('fullscreenchange', this.boundFullscreenHandler);
+      document.addEventListener('webkitfullscreenchange', this.boundFullscreenHandler);
     }
 
     const regionSelect = document.getElementById('regionSelect') as HTMLSelectElement;
@@ -918,12 +1014,73 @@ export class EventHandlerManager implements AppModule {
       // fixed 700ms timeout that forced layout reads (getBoundingClientRect +
       // offsetHeight) on the post-load path. Re-check state at fire time since
       // the idle wait can outlast an early user choice.
+      //
+      // That includes a modal the user opened first. On a slow machine the
+      // idle period lands after it; the prompt then took focus and swallowed
+      // the modal's Escape (its keydown handler stops propagation), leaving the
+      // modal impossible to close from the keyboard. Skipping costs nothing:
+      // an undismissed prompt re-appears on the next load.
       scheduleAfterFirstPaint(() => {
         if (this.ctx.isDestroyed) return;
         if (this.missionPresetPopover || loadStoredMissionPreset() || isMissionPresetPromptDismissed()) return;
+        if (isModalOpen(document)) return;
         this.openMissionPresetPopover(document.getElementById('missionPresetBtn'), false, 'auto');
       });
     }
+    // One onboarding prompt per load (KTD6): the mission picker owns a
+    // brand-new desktop visitor's first load; the About-you card waits.
+    if (!shouldPrompt) {
+      scheduleAfterFirstPaint(() => {
+        this.maybeOpenAboutYouCard().catch((err) => {
+          console.warn('[about-you] could not open the card', err);
+        });
+      });
+    }
+  }
+
+  /**
+   * Open the About-you card when the signed-in account has not answered or
+   * skipped, or owes its one return visit (R19). Waits for auth to settle, the
+   * profile status, and the Pro activation decision, each bounded; any
+   * timeout or unknown abstains until the next load.
+   */
+  private async maybeOpenAboutYouCard(): Promise<void> {
+    const userId = await waitForSettledUserId(ABOUT_YOU_WAIT_MS);
+    if (!userId || this.ctx.isDestroyed) return;
+    const profile = await import('@/services/audience-profile');
+    const [status, activation] = await Promise.all([
+      profile.loadAboutYouStatus(userId),
+      waitForActivationPromptDecision(ABOUT_YOU_WAIT_MS),
+    ]);
+    const stillCurrent = (): boolean => !this.ctx.isDestroyed && getAuthState().user?.id === userId;
+    if (!stillCurrent()) return;
+    const decision = decideAboutYouPrompt({
+      signedIn: true,
+      status,
+      activation,
+      missionPickerDue: false,
+      // A passkey offer counts as an open prompt: one prompt per load (KTD6).
+      modalOpen: isModalOpen(document) || isPasskeyOfferPresent(document),
+    });
+    if (decision.kind === 'none') return;
+    const { mountAboutYouCard } = await import('@/components/AboutYouCard');
+    if (!stillCurrent() || isModalOpen(document) || isPasskeyOfferPresent(document)) return;
+    const card = mountAboutYouCard({
+      mode: decision.mode,
+      questions: decision.questions,
+      surface: 'dashboard',
+      deps: {
+        recordAnswer: (questionId, optionId) => profile.recordAboutYouAnswer(userId, questionId, optionId, 'dashboard'),
+        recordFreeText: (text) => profile.recordAboutYouFreeText(userId, text, 'dashboard'),
+        skip: () => profile.skipAboutYou(userId, 'dashboard'),
+        markReturnShown: () => profile.markAboutYouReturnShown(userId),
+        track: (event, data) => track(event, data),
+      },
+    });
+    if (!card) return;
+    // Its callbacks write against `userId`: remove it on sign-out, an account
+    // switch, or teardown.
+    this.authStateUnsubscribers.push(bindPromptToAccount(card, userId, subscribeAuthState));
   }
 
   private renderMissionPresetControl(): void {
@@ -990,6 +1147,13 @@ export class EventHandlerManager implements AppModule {
     popover.className = `mission-preset-popover${mobile ? ' mission-preset-popover--mobile' : ''}`;
     popover.setAttribute('role', 'dialog');
     popover.setAttribute('aria-label', 'Mission presets');
+    // Auto-opens after first paint for every preset-less user, and holds no
+    // entered state — it re-appears on the next load. Without this, the
+    // automatic reload guards treated it as work worth protecting and
+    // deferred stale-bundle reloads for a broad population
+    // (WORLDMONITOR-15X). Read-only on every `trigger`, so one declaration
+    // covers all three paths. Accessibility still sees a dialog.
+    declareOverlay(popover, { reload: 'safe' });
     popover.tabIndex = -1;
 
     const cards = getMissionPresetsForVariant(SITE_VARIANT).map((preset) => {
@@ -1178,11 +1342,12 @@ export class EventHandlerManager implements AppModule {
     const sourceIds = LAYER_TO_SOURCE[layer];
     if (sourceIds) {
       for (const sourceId of sourceIds) {
-        dataFreshness.setEnabled(sourceId, enabled);
+        dataFreshness.setMapLayerEnabled(sourceId, enabled);
       }
     }
 
     if (layer === 'ais') {
+      dataFreshness.setEnabled('ais', isAisConfigured());
       if (enabled) {
         this.ctx.map?.setLayerLoading('ais', true);
         initAisStream();
@@ -1219,7 +1384,23 @@ export class EventHandlerManager implements AppModule {
     }
   }
 
-  private applyMissionPreset(presetId: MissionPresetId, source: 'user' | 'agent' = 'user'): void {
+  private limitMissionPanels(panelSettings: Record<string, PanelConfig>): Record<string, PanelConfig> {
+    if (isProUser() || (!isProTierResolved() && this.callbacks.isFreeTierFallbackActive?.() !== true)) {
+      return panelSettings;
+    }
+    return enforceFreePanelLimit(panelSettings, false);
+  }
+
+  private applyMissionPreset(presetId: MissionPresetId, source: 'user' | 'agent' = 'user'): boolean {
+    const focusPreset = getMissionPreset(presetId);
+    const canFocus = this.callbacks.canUseFocus?.() === true;
+    if (focusPreset?.requiresFocus && !canFocus) {
+      // Refused before anything changes: the layout, the stored preset and the
+      // picker stay as they were, and the gate says which plans include it.
+      this.closeMissionPresetPopover();
+      this.callbacks.showFocusGate?.();
+      return false;
+    }
     let applied: ReturnType<typeof applyMissionPresetToState>;
     try {
       applied = applyMissionPresetToState(
@@ -1230,14 +1411,15 @@ export class EventHandlerManager implements AppModule {
       );
     } catch {
       showToast('This mission is not available on this dashboard.');
-      return;
+      return false;
     }
     const mapLayers = this.filterMissionLayersForCurrentRenderer(applied.mapLayers);
     const previousMapLayers = { ...this.ctx.mapLayers };
 
-    this.ctx.panelSettings = applied.panelSettings;
+    const panelSettings = this.limitMissionPanels(applied.panelSettings);
+    this.ctx.panelSettings = panelSettings;
     this.ctx.mapLayers = mapLayers;
-    saveToStorage(STORAGE_KEYS.panels, applied.panelSettings);
+    saveToStorage(STORAGE_KEYS.panels, panelSettings);
     saveToStorage(STORAGE_KEYS.mapLayers, mapLayers);
     this.persistMissionPanelOrder(applied.panelOrder);
     saveMissionPreset(applied.preset.id);
@@ -1247,13 +1429,14 @@ export class EventHandlerManager implements AppModule {
       // Suppress the panel-view records those mounts trigger (same rule the
       // WebMCP search flows apply via search-selection-dispatcher) so the
       // funnel's denominator stays human.
-      for (const [key, cfg] of Object.entries(applied.panelSettings)) {
+      for (const [key, cfg] of Object.entries(panelSettings)) {
         if (cfg?.enabled) suppressNextAgentPanelView(key);
       }
     }
 
     this.applyPanelSettings();
     this.callbacks.applySavedPanelOrder?.(applied.panelOrder);
+    this.showPanelsFromTop();
     this.ctx.unifiedSettings?.refreshPanelToggles();
     this.ctx.map?.setLayers(mapLayers);
     this.applyMissionMapLayerTransitions(previousMapLayers, mapLayers);
@@ -1266,6 +1449,13 @@ export class EventHandlerManager implements AppModule {
     showToast(`Mission preset applied: ${applied.preset.label}`);
     this.renderMissionPresetControl();
     this.closeMissionPresetPopover();
+    // A mission about countries asks which ones. Never from an agent (it must
+    // not open a dialog the user did not ask for), and never for a plan that
+    // cannot set a focus: Country Watcher still applies for those.
+    if (source === 'user' && applied.preset.asksForCountries && canFocus) {
+      this.callbacks.promptForFocus?.();
+    }
+    return true;
   }
 
   /**
@@ -1295,7 +1485,10 @@ export class EventHandlerManager implements AppModule {
 
     const snapshot = this.snapshotMissionDashboardState();
     try {
-      this.applyMissionPreset(presetId, 'agent');
+      if (!this.applyMissionPreset(presetId, 'agent')) {
+        // Refused (the focus gate, or a variant that lacks it): not a no-op success.
+        throw new Error('Mission preset was not applied.');
+      }
       const nextPresetId = loadStoredMissionPreset()?.id ?? null;
       const mapState = this.ctx.map?.getState();
       const changed = snapshot.presetId !== nextPresetId
@@ -1372,6 +1565,34 @@ export class EventHandlerManager implements AppModule {
     this.renderMissionPresetControl();
   }
 
+  /**
+   * A mission apply or reset replaces the panel layout, so the old scroll
+   * position points into a different list. Start the new layout at its first
+   * panel: the grid scrolls on desktop. On mobile the main column scrolls and
+   * the sticky category bar covers its top, so when the user is scrolled into
+   * the panels, the first panel the bar's filter shows is brought up to just
+   * below the bar (the second half of MobilePanelNav.scrollToPanels). When the
+   * bar isn't stuck yet, the user is above the panels, which a layout change
+   * doesn't move, so the view stays where it is rather than scrolling the map
+   * out of sight.
+   */
+  private showPanelsFromTop(): void {
+    const grid = document.getElementById('panelsGrid');
+    if (!grid) return;
+    grid.scrollTop = 0;
+    const first = grid.querySelector<HTMLElement>(':scope > [data-panel]:not(.hidden):not(.mobile-cat-hidden)');
+    if (!first) return;
+    const bar = document.querySelector<HTMLElement>('.mobile-panel-nav');
+    const scroller = bar?.parentElement;
+    if (!bar || !scroller) {
+      if (first.getBoundingClientRect().top < 0) first.scrollIntoView({ block: 'start' });
+      return;
+    }
+    const target = scroller.scrollTop + first.getBoundingClientRect().top
+      - scroller.getBoundingClientRect().top - bar.getBoundingClientRect().height;
+    if (scroller.scrollTop > target) scroller.scrollTop = Math.max(0, target);
+  }
+
   private resetMissionPreset(): void {
     const reset = resetMissionPresetState(
       this.ctx.panelSettings,
@@ -1381,15 +1602,17 @@ export class EventHandlerManager implements AppModule {
     const mapLayers = this.filterMissionLayersForCurrentRenderer(reset.mapLayers);
     const previousMapLayers = { ...this.ctx.mapLayers };
 
-    this.ctx.panelSettings = reset.panelSettings;
+    const panelSettings = this.limitMissionPanels(reset.panelSettings);
+    this.ctx.panelSettings = panelSettings;
     this.ctx.mapLayers = mapLayers;
-    saveToStorage(STORAGE_KEYS.panels, reset.panelSettings);
+    saveToStorage(STORAGE_KEYS.panels, panelSettings);
     saveToStorage(STORAGE_KEYS.mapLayers, mapLayers);
     this.persistMissionPanelOrder(reset.panelOrder);
     clearMissionPreset();
 
     this.applyPanelSettings();
     this.callbacks.applySavedPanelOrder?.(reset.panelOrder);
+    this.showPanelsFromTop();
     this.ctx.unifiedSettings?.refreshPanelToggles();
     this.ctx.map?.setLayers(mapLayers);
     this.applyMissionMapLayerTransitions(previousMapLayers, mapLayers);
@@ -1452,13 +1675,37 @@ export class EventHandlerManager implements AppModule {
     // async flyTo that makes getCenter() return stale intermediate coordinates.
     // The cases, and why `view` alone is not one, are documented on the
     // predicate in src/utils/urlState.ts.
-    if (!urlHasAsyncFlyTo(this.ctx.initialUrlState)) {
+    if (urlHasAsyncFlyTo(this.ctx.initialUrlState)) {
+      // Keep the deep-link coordinates out of the URL until an animated
+      // renderer has reached them. SVG applies viewport changes synchronously,
+      // and may finish before this listener is attached, so this settled write
+      // is also what preserves its initial lat/lon URL state.
+      void this.ctx.map.whenViewportSettled().then(() => {
+        this.urlStateSyncReady = true;
+        if (!this.ctx.isDestroyed) this.debouncedUrlSync();
+      }).catch(() => {
+        // A superseding interaction or renderer switch owns the newer state;
+        // its normal state-change listener will sync that viewport.
+        this.urlStateSyncReady = true;
+      });
+    } else {
       this.debouncedUrlSync();
+      this.urlStateSyncReady = true;
     }
   }
 
   syncUrlState(): void {
     this.debouncedUrlSync();
+  }
+
+  /**
+   * For map changes that also fire during boot, such as the deep link's time
+   * range. Until setupUrlStateSync() has run and any deep-link flyTo has
+   * settled, a write would record the map mid-flight; the settled write then
+   * carries the current state, time range included.
+   */
+  syncUrlStateIfStarted(): void {
+    if (this.urlStateSyncReady) this.debouncedUrlSync();
   }
 
   syncUrlStateNow(): void {
@@ -1476,11 +1723,12 @@ export class EventHandlerManager implements AppModule {
     const sourceIds = LAYER_TO_SOURCE[layer];
     if (sourceIds) {
       for (const sourceId of sourceIds) {
-        dataFreshness.setEnabled(sourceId, enabled);
+        dataFreshness.setMapLayerEnabled(sourceId, enabled);
       }
     }
 
     if (layer === 'ais') {
+      dataFreshness.setEnabled('ais', isAisConfigured());
       if (enabled) {
         this.ctx.map?.setLayerLoading('ais', true);
         initAisStream();
@@ -1509,16 +1757,23 @@ export class EventHandlerManager implements AppModule {
     const center = this.ctx.map.getCenter();
     const baseUrl = `${window.location.origin}${window.location.pathname}`;
     const briefPage = this.ctx.countryBriefPage;
-    const isCountryVisible = briefPage?.isVisible() ?? false;
+    // A loading or error panel is visible with a placeholder code such as
+    // `__loading__`, which is not a country.
+    const code = briefPage?.getCode();
+    const isCountryVisible = (briefPage?.isVisible() ?? false) && !!code && !code.startsWith('__');
+    // A deep-linked brief loads a lazy chunk and its data first; until it
+    // shows, keep its country in the URL so a refresh or copied link keeps it.
+    const pending = isCountryVisible ? null : this.ctx.pendingCountryBrief;
     return buildMapUrl(baseUrl, {
       view: state.view,
       zoom: state.zoom,
-      center,
+      // A claimed centre (a satellite lookup's point, or the located device position) stays out of copied links.
+      center: isOrbitalLookupOpen() ? null : publishedMapCentre(center, window.location.href),
       timeRange: state.timeRange,
       layers: state.layers,
-      country: isCountryVisible ? (briefPage?.getCode() ?? undefined) : undefined,
-      expanded: isCountryVisible && briefPage?.getIsMaximized?.() ? true : undefined,
-      chokepoint: !isCountryVisible ? (this.ctx.activeChokepoint ?? undefined) : undefined,
+      country: isCountryVisible ? code : pending?.code,
+      expanded: (isCountryVisible ? briefPage?.getIsMaximized?.() : pending?.expanded) ? true : undefined,
+      chokepoint: !isCountryVisible && !pending ? (this.ctx.activeChokepoint ?? undefined) : undefined,
     });
   }
 
@@ -1527,7 +1782,7 @@ export class EventHandlerManager implements AppModule {
     const state = this.ctx.map.getState();
     return buildEmbedMapUrl(`${window.location.origin}/embed`, {
       layers: state.layers,
-      center: this.ctx.map.getCenter(),
+      center: publishedMapCentre(this.ctx.map.getCenter(), window.location.href),
       zoom: state.zoom,
       theme: getCurrentTheme(),
       variant: SITE_VARIANT as EmbedVariant,
@@ -1549,6 +1804,10 @@ export class EventHandlerManager implements AppModule {
     dialog.className = 'embed-modal';
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
+    // Generated snippets only; nothing is typed here, so a reload loses nothing.
+    // The outer overlay is role="presentation"; this inner element is the one
+    // the reload guard sees.
+    declareOverlay(dialog, { reload: 'safe' });
     dialog.setAttribute('aria-labelledby', 'embedModalTitle');
 
     const header = document.createElement('div');
@@ -1702,18 +1961,8 @@ export class EventHandlerManager implements AppModule {
   }
 
   private async copyToClipboard(text: string): Promise<void> {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return;
-    }
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    document.execCommand('copy');
-    document.body.removeChild(textarea);
+    const copied = await copyText(text);
+    if (!copied) throw new Error('Copy failed');
   }
 
   private platformLabel(p: Platform): string {
@@ -1758,7 +2007,7 @@ export class EventHandlerManager implements AppModule {
       dropdown.querySelectorAll<HTMLAnchorElement>('.dl-dd-btn').forEach(a => {
         a.addEventListener('click', (e) => {
           e.preventDefault();
-          const plat = new URL(a.href, location.origin).searchParams.get('platform') || 'unknown';
+          const plat = new URLSearchParams(a.search).get('platform') || 'unknown';
           trackDownloadClicked(plat);
           window.open(a.href, '_blank', 'noopener,noreferrer');
           dropdown.classList.remove('open');
@@ -1823,7 +2072,7 @@ export class EventHandlerManager implements AppModule {
     a.rel = 'noopener';
     a.addEventListener('click', (e) => {
       e.preventDefault();
-      const plat = new URL(btn.href, location.origin).searchParams.get('platform') || 'unknown';
+      const plat = new URLSearchParams(a.search).get('platform') || 'unknown';
       trackDownloadClicked(plat);
       window.open(btn.href, '_blank', 'noopener,noreferrer');
     });
@@ -1882,6 +2131,11 @@ export class EventHandlerManager implements AppModule {
 
     if (this.ctx.isDesktopApp || options.isLocalDev) {
       if (stageVariantSelection(SITE_VARIANT, variant, writeStorageValue)) {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          withoutVariantScopedUrlState(window.location.href),
+        );
         window.location.reload();
         return 'reload';
       }
@@ -1949,6 +2203,8 @@ export class EventHandlerManager implements AppModule {
       .then(({ StatusPanel }) => {
         if (this.ctx.isDestroyed) return;
         this.ctx.statusPanel = new StatusPanel();
+        // A digest that landed before this chunk loaded reported to nobody.
+        if (this.ctx.digestCoverage) this.ctx.statusPanel.updateDigestCoverage(this.ctx.digestCoverage);
       })
       .catch((err) => {
         console.error('[status-panel] failed to lazy-load StatusPanel', err);
@@ -2185,9 +2441,7 @@ export class EventHandlerManager implements AppModule {
         } else {
           this.ctx.disabledSources.add(name);
         }
-        if (this.transferSourceGateOwnershipToUser([name])) {
-          saveToStorage(STORAGE_KEYS.disabledFeeds, Array.from(this.ctx.disabledSources));
-        }
+        this.persistSourcePreferences([name]);
       },
       setSourcesEnabled: (names: string[], enabled: boolean) => {
         if (enabled && !isProUser()) {
@@ -2203,15 +2457,13 @@ export class EventHandlerManager implements AppModule {
           if (enabled) this.ctx.disabledSources.delete(name);
           else this.ctx.disabledSources.add(name);
         }
-        if (this.transferSourceGateOwnershipToUser(names)) {
-          saveToStorage(STORAGE_KEYS.disabledFeeds, Array.from(this.ctx.disabledSources));
-        }
+        this.persistSourcePreferences(names);
       },
       getAllSourceNames: () => this.getAllSourceNames(),
       // Sources are applied to ctx.disabledSources on click, but DataLoader
       // only re-reads that set when a load runs — so before this, a source
       // toggle first showed up at RefreshScheduler's `news` tick,
-      // REFRESH_INTERVALS.feeds = 20 minutes away, or on reload (#6380).
+      // the next REFRESH_INTERVALS.feeds tick, or on reload (#6380).
       //
       // No invalidateNewsHydration() here, deliberately: DataLoader's news gate
       // keys its work-list signature on ctx.disabledSources
@@ -2232,6 +2484,7 @@ export class EventHandlerManager implements AppModule {
         removeStorageValue(this.ctx.PANEL_ORDER_KEY + '-bottom');
         removeStorageValue(this.ctx.PANEL_ORDER_KEY + '-bottom-set');
         removeStorageValue('map-height');
+        removeStorageValue('map-height-mode');
         removeStorageValue('map-split-height');
         removeStorageValue('map-col-width');
         removeStorageValue('map-side');
@@ -2282,8 +2535,8 @@ export class EventHandlerManager implements AppModule {
     // avatar menu, keeping account and subscription actions in one place.
     const widget = new AuthHeaderWidget(
       () => modal.open(),
-      () => this.ctx.unifiedSettings?.open('settings'),
-      () => this.ctx.unifiedSettings?.open('billing'),
+      () => this.ctx.unifiedSettings?.open(),
+      () => this.ctx.unifiedSettings?.open('account'),
     );
     this.ctx.authHeaderWidget = widget;
     const mount = document.getElementById('authWidgetMount');
@@ -2453,10 +2706,15 @@ export class EventHandlerManager implements AppModule {
     const resizeHandle = document.getElementById('mapResizeHandle');
     if (!mapSection || !resizeHandle || !mapContainer) return;
 
-    const isSplit = () => window.innerWidth >= SPLIT_LAYOUT_MIN_WIDTH;
+    const isSplit = () => isSplitLayoutViewport(window);
     // Split mode sizes #mapContainer, stacked mode sizes #mapSection — two
     // different elements, so each mode keeps its own storage key (#6417).
     const getHeightKey = () => (isSplit() ? 'map-split-height' : 'map-height');
+    const saveHeight = (key: string, value: string) => {
+      // New stacked edits must never be mistaken for pre-split-key preferences.
+      if (key === 'map-height') writeStorageValue('map-height-mode', 'stacked');
+      writeStorageValue(key, value);
+    };
     const readSavedHeight = (): { value: string | null; sourceKey: string } => {
       const key = getHeightKey();
       const value = readStorageValue(key);
@@ -2465,7 +2723,8 @@ export class EventHandlerManager implements AppModule {
       // restore below completes the migration by writing the split key.
       const canUseLegacySplitHeight = this.ctx.isDesktopApp
         || window.innerWidth >= LEGACY_WEB_SPLIT_LAYOUT_MIN_WIDTH;
-      if (value === null && isSplit() && canUseLegacySplitHeight) {
+      if (value === null && isSplit() && canUseLegacySplitHeight
+        && readStorageValue('map-height-mode') !== 'stacked') {
         return { value: readStorageValue('map-height'), sourceKey: 'map-height' };
       }
       return { value, sourceKey: key };
@@ -2525,7 +2784,7 @@ export class EventHandlerManager implements AppModule {
         // legacy shared key — writing the mode key completes the migration
         // so stacked-mode edits stop steering split restores.
         if (clamped !== numeric || sourceKey !== getHeightKey()) {
-          writeStorageValue(getHeightKey(), `${clamped}px`);
+          saveHeight(getHeightKey(), `${clamped}px`);
         }
       } else {
         removeStorageValue(sourceKey);
@@ -2537,7 +2796,7 @@ export class EventHandlerManager implements AppModule {
     let isResizing = false;
     let startY = 0;
     let startHeight = 0;
-    // Captured at mousedown so a viewport crossing 900px mid-drag cannot
+    // Captured at mousedown so a viewport crossing the breakpoint mid-drag cannot
     // switch the resized element or the storage key under the drag.
     let dragTarget: HTMLElement | null = null;
     let dragKey = 'map-height';
@@ -2549,7 +2808,7 @@ export class EventHandlerManager implements AppModule {
       this.ctx.map?.resize();
       mapSection.classList.remove('resizing');
       document.body.style.cursor = '';
-      writeStorageValue(dragKey, (dragTarget ?? getTarget()).style.height);
+      saveHeight(dragKey, (dragTarget ?? getTarget()).style.height);
       dragTarget = null;
       syncHeightSeparatorAria();
     };
@@ -2606,7 +2865,7 @@ export class EventHandlerManager implements AppModule {
 
         target.classList.remove('map-section-smooth');
         target.removeEventListener('transitionend', onEnd);
-        writeStorageValue(heightKey, `${finalHeight}px`);
+        saveHeight(heightKey, `${finalHeight}px`);
         this.ctx.map?.setIsResizing(false);
         this.ctx.map?.resize();
         syncHeightSeparatorAria();
@@ -2628,7 +2887,7 @@ export class EventHandlerManager implements AppModule {
       if (isSplit()) target.style.flex = 'none';
       target.style.height = `${newHeight}px`;
       this.ctx.map?.resize();
-      writeStorageValue(getHeightKey(), `${newHeight}px`);
+      saveHeight(getHeightKey(), `${newHeight}px`);
       syncHeightSeparatorAria();
     });
 
@@ -2722,6 +2981,7 @@ export class EventHandlerManager implements AppModule {
     // Set only by applyDrag: a zero-movement press/tap must not persist the
     // container-clamped application back over the raw stored preference.
     let dragMoved = false;
+    let dragStartPct = '';
 
     this.boundMapWidthEndResizeHandler = () => {
       activeTouchId = null;
@@ -2733,7 +2993,10 @@ export class EventHandlerManager implements AppModule {
       document.body.classList.remove('map-width-resizing');
       widthHandle.classList.remove('resizing');
       const current = mainContent.style.getPropertyValue('--map-col-width');
-      if (current && dragMoved) writeStorageValue('map-col-width', current);
+      if (current && dragMoved) {
+        writeStorageValue('map-col-width', current);
+        if (Number.parseFloat(current).toFixed(1) !== dragStartPct) trackLayoutCustomized('map-divider');
+      }
       dragMoved = false;
       syncMapColNarrowState();
       syncWidthSeparatorAria();
@@ -2746,7 +3009,8 @@ export class EventHandlerManager implements AppModule {
       activeDragSource = source;
       startX = clientX;
       startTotalWidth = mainContent.offsetWidth;
-      startColPx = startTotalWidth * (getCurrentWidthPercent() / 100);
+      dragStartPct = getCurrentWidthPercent().toFixed(1);
+      startColPx = startTotalWidth * (Number(dragStartPct) / 100);
       dragSign = isMapVisuallyRight() ? -1 : 1;
       this.ctx.map?.setIsResizing(true);
       document.body.classList.add('map-width-resizing');
@@ -2782,11 +3046,13 @@ export class EventHandlerManager implements AppModule {
       if (arrow === 0) return;
       e.preventDefault();
       const step = isMapVisuallyRight() ? -arrow : arrow;
-      const newPct = clampMapColWidthPercent(getCurrentWidthPercent() + step, mainContent.offsetWidth);
+      const currentPct = getCurrentWidthPercent();
+      const newPct = clampMapColWidthPercent(currentPct + step, mainContent.offsetWidth);
       const value = `${newPct.toFixed(1)}%`;
       mainContent.style.setProperty('--map-col-width', value);
       this.ctx.map?.resize();
       writeStorageValue('map-col-width', value);
+      if (newPct.toFixed(1) !== currentPct.toFixed(1)) trackLayoutCustomized('map-divider');
       syncMapColNarrowState();
       syncWidthSeparatorAria();
     });
@@ -2920,35 +3186,46 @@ export class EventHandlerManager implements AppModule {
     };
 
     btn.addEventListener('click', toggle);
+    this.exitMapFullscreen = () => {
+      if (isFullscreen) toggle();
+    };
     this.boundMapFullscreenEscHandler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) toggle();
+      // The orbital full view raises the map and owns Escape while it is open; it lowers the map itself on leaving.
+      if (e.key === 'Escape' && isFullscreen && !document.body.classList.contains('orbital-full-view')) toggle();
     };
     document.addEventListener('keydown', this.boundMapFullscreenEscHandler);
   }
 
   getLocalizedPanelName(panelKey: string, fallback: string): string {
-    if (panelKey === 'runtime-config') {
-      return t('modals.runtimeConfig.title');
-    }
-    const key = panelKey.replace(/-([a-z])/g, (_match, group: string) => group.toUpperCase());
-    const lookup = `panels.${key}`;
-    const localized = t(lookup);
-    return localized === lookup ? fallback : localized;
+    return getPanelDisplayName(panelKey, fallback);
   }
 
-  private transferSourceGateOwnershipToUser(names: Iterable<string>): boolean {
-    const gateOwned = new Set(
+  private persistSourcePreferences(names: Iterable<string>): void {
+    const persistedGateOwned = new Set(
       loadFromStorage<string[]>(STORAGE_KEYS.sourceGateOwnership, []),
     );
-    const nextGateOwned = releaseSourceGateOwnership(gateOwned, names);
-    if (nextGateOwned.size === gateOwned.size) return true;
-    // A deliberate source preference can only outlive the gate safely after
-    // ownership transfers. If this sidecar write fails, keep the live toggle
-    // for the session but do not persist a preference Pro could later undo.
-    return writeStorageValue(
-      STORAGE_KEYS.sourceGateOwnership,
-      JSON.stringify([...nextGateOwned]),
-    );
+    const pending = this.ctx.pendingSourcePreferences;
+    const gateOwned = pending?.gateOwned ?? persistedGateOwned;
+    const edits = new Map(pending?.edits);
+    const editedNames = [...names];
+    for (const name of editedNames) edits.set(name, this.ctx.disabledSources.has(name));
+    const nextGateOwned = releaseSourceGateOwnership(gateOwned, editedNames);
+    this.ctx.pendingSourcePreferences = {
+      gateOwned: nextGateOwned,
+      baselineGateOwned: pending?.baselineGateOwned ?? persistedGateOwned,
+      fallbackDisabledSources: pending?.fallbackDisabledSources,
+      edits,
+      migrationMarkers: pending?.migrationMarkers ?? [],
+    };
+    if (!stringSetsEqual(persistedGateOwned, nextGateOwned)
+      && !writeStorageValue(STORAGE_KEYS.sourceGateOwnership, JSON.stringify([...nextGateOwned]))) return;
+    if (!saveToStorage(STORAGE_KEYS.disabledFeeds, [...this.ctx.disabledSources])) return;
+    this.ctx.pendingSourcePreferences.baselineGateOwned = nextGateOwned;
+    this.ctx.pendingSourcePreferences.fallbackDisabledSources = undefined;
+    for (const marker of pending?.migrationMarkers ?? []) {
+      if (!writeStorageValue(marker, 'done')) return;
+    }
+    this.ctx.pendingSourcePreferences = undefined;
   }
 
   getAllSourceNames(): string[] {

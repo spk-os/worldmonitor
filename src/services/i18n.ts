@@ -3,7 +3,7 @@ import LanguageDetector from 'i18next-browser-languagedetector';
 
 import { enqueueSentryCall } from '@/bootstrap/sentry-defer';
 import { resolveLanguageTag } from '@/shared/language-tags';
-import { readQueryLanguage, stripQueryLanguage } from '@/utils/i18n-url';
+import { EXPLICIT_LOCALE_KEY, readQueryLanguage, stripQueryLanguage } from '@/utils/i18n-url';
 import { LatestRequestGuard } from '@/utils/latest-request-guard';
 
 // Keep only first-paint English strings in the entry chunk. The full English
@@ -16,7 +16,6 @@ import enShellTranslation from '../locales/en.shell.json';
 // longer poison localStorage and override the user's actual browser locale on
 // future visits. Anyone whose browser is French now sees French automatically;
 // the moment they pick another language explicitly, that choice persists here.
-const EXPLICIT_LOCALE_KEY = 'wm-locale-explicit';
 
 const SUPPORTED_LANGUAGES = ['en', 'bg', 'cs', 'fr', 'de', 'el', 'es', 'hr', 'hu', 'it', 'pl', 'pt', 'nl', 'sv', 'ru', 'uk', 'ar', 'fa', 'zh', 'zh-TW', 'ja', 'ko', 'ro', 'tr', 'th', 'vi', 'hi', 'sw'] as const;
 type SupportedLanguage = typeof SUPPORTED_LANGUAGES[number];
@@ -116,9 +115,9 @@ function notifyLanguageResourcesLoaded(language: SupportedLanguage): void {
 const ENGLISH_PRELOAD_MAX_ATTEMPTS = 3;
 const ENGLISH_PRELOAD_BASE_DELAY_MS = 2000;
 
-function preloadEnglishTranslation(attempt = 0): void {
+async function preloadEnglishTranslation(attempt = 0): Promise<void> {
   if (loadedLanguages.has('en')) return;
-  void ensureLanguageLoaded('en')
+  return ensureLanguageLoaded('en')
     .then((language) => notifyLanguageResourcesLoaded(language))
     .catch((error) => {
       // English now lives in its own lazy chunk. If that chunk fails, the eager
@@ -143,7 +142,7 @@ function preloadEnglishTranslation(attempt = 0): void {
 }
 
 // Initialize i18n
-export async function initI18n(): Promise<void> {
+export async function initI18n({ waitForFullTranslation = false }: { waitForFullTranslation?: boolean } = {}): Promise<void> {
   if (i18next.isInitialized) {
     const currentLanguage = normalizeLanguage(i18next.language || 'en');
     await ensureLanguageLoaded(currentLanguage);
@@ -203,7 +202,8 @@ export async function initI18n(): Promise<void> {
 
   const detectedLanguage = normalizeLanguage(i18next.language || 'en');
   if (detectedLanguage === 'en') {
-    preloadEnglishTranslation();
+    if (waitForFullTranslation) await preloadEnglishTranslation();
+    else void preloadEnglishTranslation();
   } else {
     await Promise.all([
       ensureLanguageLoaded(detectedLanguage),
@@ -270,10 +270,6 @@ export function getCurrentLanguage(): string {
  */
 export function getCurrentLanguageTag(): string {
   return normalizeLanguage(i18next.language || 'en');
-}
-
-export function isRTL(): boolean {
-  return RTL_LANGUAGES.has(getCurrentLanguage());
 }
 
 export function getLocale(): string {

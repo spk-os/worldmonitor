@@ -1,5 +1,5 @@
 # =============================================================================
-# Seed Bundle: PortWatch Port-Activity (3-hour cron, standalone)
+# Seed Bundle: PortWatch Port-Activity (12-hour cron, standalone)
 # =============================================================================
 # Runs scripts/seed-bundle-portwatch-port-activity.mjs which spawns the single
 # PW-Port-Activity section via _bundle-runner.mjs. Split out of the main
@@ -15,7 +15,7 @@
 #   - .nvmrc? (not needed; node version baked into the base image)
 # =============================================================================
 
-FROM node:24-alpine@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 
 WORKDIR /app
 
