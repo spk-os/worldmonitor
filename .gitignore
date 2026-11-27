@@ -170,3 +170,6 @@ src-tauri/notices/*
 !src-tauri/notices/.gitkeep
 
 !vendor/vercel-og/dist/
+
+# SPK-OS: docs_zh 已从历史剥离（298MB blob 曾因此拒收），磁盘备份在 worldmonitor-docs_zh-backup-20261128，防复发。
+docs_zh/
